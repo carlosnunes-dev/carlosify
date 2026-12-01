@@ -40,9 +40,10 @@ Alguns feeds (por exemplo FeedBurner e feeds.tsf.pt) não permitem pedidos diret
 - **Por ouvir**: vistas «Por data» e «Por série», ordem invertível (guardada), botão ✓ por episódio, botão «Atualizar». Na vista por série: cancelar subscrição (com confirmação), marcar todos como ouvidos e reprodução automática por série.
 - **Já ouvidos**: episódios terminados, marcados ou classificados pela regra dos 14 dias, com «Voltar à fila».
 - **Subscrições**: capa, nome, número por ouvir e cancelar.
-- **Leitor**: reproduzir/pausa, barra de progresso, −15 s / +30 s, posição guardada, controlos no ecrã bloqueado (Media Session). No fim de um episódio marca-o como ouvido e segue para o próximo segundo a vista e a ordem atuais:
-  - «Por data»: fila global, saltando séries com reprodução automática desligada;
-  - «Por série»: só dentro da série; se a série tem a reprodução automática desligada, para.
+- **Leitor**: reproduzir/pausa, barra de progresso, −15 s / +30 s, posição guardada, controlos no ecrã bloqueado (Media Session). No fim de um episódio marca-o como ouvido e começa o seguinte (igual nas duas vistas):
+  - o episódio seguinte da mesma série (o mais antigo por ouvir publicado depois do que terminou);
+  - se não houver, o episódio por ouvir mais antigo de todas as outras séries;
+  - séries com a reprodução automática desligada nunca começam sozinhas.
 - **Capas**: do episódio (iTunes, RSS `<image>`, Media RSS `media:thumbnail`/`media:content`), senão da série, senão um ícone.
 
 ## No carro

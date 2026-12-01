@@ -761,7 +761,7 @@
   function onEnded() {
     const id = state.current;
     if (!id) return;
-    const next = C.nextEpisode(state, id, { view: state.prefs.view, order: state.prefs.order });
+    const next = C.nextEpisode(state, id);
     C.markListened(state, id, 'finished');
     save(true);
     if (next) {

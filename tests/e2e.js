@@ -214,8 +214,8 @@ async function main() {
   await page.click('.ep:has-text("Beta 3 dias") [data-action="requeue"]');
   await go('por-ouvir');
 
-  /* --- Reprodução automática «Por data» --- */
-  // Fila (recentes primeiro): Alfa 1, Beta 2, Beta 3, Alfa 5, Alfa 13, Alfa 15
+  /* --- Reprodução automática --- */
+  // Por ouvir: Alfa 1, 5, 13, 15 dias; Beta 2, 3 dias
   await page.click('[data-action="view"][data-value="date"]');
   assert.deepEqual(await titlesIn('#view'), ['Alfa 1 dia', 'Beta 2 dias', 'Beta 3 dias', 'Alfa 5 dias', 'Alfa 13 dias', 'Alfa 15 dias']);
   const finish = async () => {
@@ -225,50 +225,40 @@ async function main() {
   const currentTitle = () => page.evaluate(() => { const s = window.Carlosify.state; return s.current && s.episodes[s.current].title; });
   const waitCurrent = t => page.waitForFunction(t => { const s = window.Carlosify.state; return s.current && s.episodes[s.current].title === t && !window.Carlosify.audio.paused; }, t, { timeout: 8000 });
 
-  await page.click('.ep:has-text("Alfa 1 dia") [data-action="play"]');
-  await waitCurrent('Alfa 1 dia');
+  await page.click('.ep:has-text("Alfa 15 dias") [data-action="play"]');
+  await waitCurrent('Alfa 15 dias');
   await shot('05-leitor');
   await finish();
-  await waitCurrent('Beta 2 dias');
+  await waitCurrent('Alfa 13 dias');
   st = await S();
-  assert.equal(st.listened[Object.values(st.episodes).find(e => e.title === 'Alfa 1 dia').id].reason, 'finished');
-  step('«Por data»: ao terminar marca como ouvido e passa ao seguinte da fila global (Alfa 1 → Beta 2)');
+  assert.equal(st.listened[Object.values(st.episodes).find(e => e.title === 'Alfa 15 dias').id].reason, 'finished');
+  step('ao terminar marca como ouvido e passa ao episódio seguinte da mesma série (Alfa 15 → Alfa 13)');
 
-  // Desligar Beta: a fila global deve saltar Beta 3
+  await page.click('.ep:has-text("Alfa 1 dia") [data-action="play"]');
+  await waitCurrent('Alfa 1 dia');
+  await finish();
+  await waitCurrent('Beta 3 dias');
+  step('sem episódio seguinte na série, passa ao mais antigo das outras séries (Alfa 1 → Beta 3)');
+
   await page.click('[data-action="view"][data-value="series"]');
+  await finish();
+  await waitCurrent('Beta 2 dias');
+  step('o mesmo na vista «Por série» (Beta 3 → Beta 2)');
+
+  // Beta com reprodução automática desligada: não começa sozinha
   await page.locator('.group', { hasText: 'Beta' }).locator('[data-action="autoplay"]').click();
   assert.equal(await page.locator('.group', { hasText: 'Beta' }).locator('[data-action="autoplay"]').getAttribute('aria-checked'), 'false');
-  await page.click('[data-action="view"][data-value="date"]');
-  await finish();
-  await waitCurrent('Alfa 5 dias');
-  step('«Por data»: salta a série com reprodução automática desligada (Beta 2 → Alfa 5, sem Beta 3)');
-
-  /* --- Reprodução automática «Por série» --- */
-  await page.click('[data-action="view"][data-value="series"]');
-  await finish();
-  await waitCurrent('Alfa 13 dias');
-  step('«Por série»: avança dentro da série (Alfa 5 → Alfa 13)');
-
-  // Série com autoplay desligado, iniciada manualmente: para no fim
-  await page.locator('.group', { hasText: 'Beta' }).locator('[data-action="play"]').first().click();
-  await waitCurrent('Beta 3 dias');
+  await page.evaluate(() => window.Carlosify.audio.pause());
+  await go('ja-ouvidos');
+  await page.click('.ep:has-text("Alfa 1 dia") [data-action="play"]');
+  await waitCurrent('Alfa 1 dia');
   await finish();
   await page.waitForFunction(() => window.Carlosify.audio.ended || window.Carlosify.audio.paused);
-  await page.waitForTimeout(600);
-  assert.equal(await currentTitle(), 'Beta 3 dias', 'continua no episódio terminado');
-  assert.ok(await page.evaluate(() => window.Carlosify.audio.paused));
-  st = await S();
-  assert.ok(st.listened[st.current], 'terminado e marcado como ouvido');
-  step('«Por série»: série com reprodução automática desligada para no fim do episódio manual');
-
-  // Último episódio elegível da série: para
-  await page.locator('.group', { hasText: 'Alfa' }).locator('.ep:has-text("Alfa 15 dias") [data-action="play"]').click();
-  await waitCurrent('Alfa 15 dias');
-  await finish();
   await page.waitForTimeout(800);
-  assert.equal(await currentTitle(), 'Alfa 15 dias');
+  assert.equal(await currentTitle(), 'Alfa 1 dia', 'fica no episódio terminado');
   assert.ok(await page.evaluate(() => window.Carlosify.audio.paused));
-  step('para quando não há episódio seguinte elegível');
+  step('para quando o único episódio elegível é de uma série com reprodução automática desligada');
+  await go('por-ouvir');
 
   /* --- Posição guardada e retoma --- */
   await page.click('.ep:has-text("Alfa 13 dias") [data-action="play"]');

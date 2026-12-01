@@ -94,41 +94,42 @@ function twoSeries() {
   return { s, ep, A: C.subIdFor('https://a/feed'), B: C.subIdFor('https://b/feed') };
 }
 
-test('reprodução automática «Por data»: segue a fila global', () => {
+test('reprodução automática: passa ao episódio seguinte da mesma série', () => {
+  const { s, ep } = twoSeries(); // A: 1, 3, 5 dias; B: 2, 4 dias
+  assert.equal(C.nextEpisode(s, ep('A ep 2').id).title, 'A ep 1', 'A 5 dias -> A 3 dias');
+  assert.equal(C.nextEpisode(s, ep('A ep 1').id).title, 'A ep 0', 'A 3 dias -> A 1 dia');
+  assert.equal(C.nextEpisode(s, ep('B ep 1').id).title, 'B ep 0', 'B 4 dias -> B 2 dias');
+});
+
+test('reprodução automática: sem episódio seguinte na série, vai para o mais antigo das outras séries', () => {
   const { s, ep } = twoSeries();
-  const n = C.nextEpisode(s, ep('A ep 0').id, { view: 'date', order: 'desc' });
-  assert.equal(n.title, 'B ep 0');
-  const n2 = C.nextEpisode(s, ep('B ep 0').id, { view: 'date', order: 'asc' });
-  assert.equal(n2.title, 'A ep 0');
+  assert.equal(C.nextEpisode(s, ep('A ep 0').id).title, 'B ep 1', 'A 1 dia (último) -> B 4 dias (mais antigo de B)');
+  assert.equal(C.nextEpisode(s, ep('B ep 0').id).title, 'A ep 2', 'B 2 dias (último) -> A 5 dias (mais antigo de A)');
 });
 
-test('reprodução automática «Por data»: salta séries com reprodução automática desligada', () => {
-  const { s, ep, B } = twoSeries();
-  C.setAutoplay(s, B, false);
-  assert.equal(C.nextEpisode(s, ep('A ep 0').id, { view: 'date', order: 'desc' }).title, 'A ep 1');
-  // episódio de B iniciado manualmente: no fim segue para o próximo elegível de outra série
-  assert.equal(C.nextEpisode(s, ep('B ep 0').id, { view: 'date', order: 'desc' }).title, 'A ep 1');
-  // fim da fila: não há próximo
-  assert.equal(C.nextEpisode(s, ep('A ep 2').id, { view: 'date', order: 'desc' }), null);
-});
-
-test('reprodução automática «Por série»: só dentro da série e para se estiver desligada', () => {
-  const { s, ep, A } = twoSeries();
-  assert.equal(C.nextEpisode(s, ep('A ep 0').id, { view: 'series', order: 'desc' }).title, 'A ep 1');
-  assert.equal(C.nextEpisode(s, ep('A ep 1').id, { view: 'series', order: 'asc' }).title, 'A ep 0');
-  assert.equal(C.nextEpisode(s, ep('A ep 2').id, { view: 'series', order: 'desc' }), null, 'último da série');
-  C.setAutoplay(s, A, false);
-  assert.equal(C.nextEpisode(s, ep('A ep 0').id, { view: 'series', order: 'desc' }), null);
-});
-
-test('o próximo é calculado a partir da posição do episódio atual, mesmo depois de marcado', () => {
+test('o mesmo comportamento nas duas vistas e em qualquer ordem', () => {
   const { s, ep } = twoSeries();
-  const cur = ep('B ep 0');
-  C.markListened(s, cur.id, 'finished');
-  assert.equal(C.nextEpisode(s, cur.id, { view: 'date', order: 'desc' }).title, 'A ep 1');
-  // episódios já ouvidos à frente são saltados
+  s.prefs.view = 'series'; s.prefs.order = 'desc';
+  assert.equal(C.nextEpisode(s, ep('A ep 2').id).title, 'A ep 1');
+  s.prefs.view = 'date'; s.prefs.order = 'asc';
+  assert.equal(C.nextEpisode(s, ep('A ep 0').id).title, 'B ep 1');
+});
+
+test('episódios já ouvidos são saltados e o próximo é calculado mesmo depois de marcar o atual', () => {
+  const { s, ep } = twoSeries();
+  C.markListened(s, ep('A ep 2').id, 'finished');
   C.markListened(s, ep('A ep 1').id, 'manual');
-  assert.equal(C.nextEpisode(s, cur.id, { view: 'date', order: 'desc' }).title, 'B ep 1');
+  assert.equal(C.nextEpisode(s, ep('A ep 2').id).title, 'A ep 0');
+});
+
+test('séries com reprodução automática desligada não começam sozinhas', () => {
+  const { s, ep, A, B } = twoSeries();
+  C.setAutoplay(s, B, false);
+  assert.equal(C.nextEpisode(s, ep('A ep 0').id), null, 'sem outras séries elegíveis: para');
+  C.setAutoplay(s, B, true); C.setAutoplay(s, A, false);
+  assert.equal(C.nextEpisode(s, ep('A ep 2').id).title, 'B ep 1', 'A desligada: não continua em A');
+  C.setAutoplay(s, B, false);
+  assert.equal(C.nextEpisode(s, ep('A ep 2').id), null);
 });
 
 test('cancelar subscrição apaga a série e o histórico', () => {

@@ -251,33 +251,21 @@
   }
 
   /**
-   * Próximo episódio a tocar quando `currentId` termina, segundo a vista e a ordem.
-   * - «Por data»: fila global, salta séries com reprodução automática desligada.
-   * - «Por série»: só dentro da mesma série; se a série tem a reprodução
-   *   automática desligada, não há próximo.
+   * Próximo episódio a tocar quando `currentId` termina (igual nas duas vistas):
+   * 1. o episódio seguinte da mesma série, ou seja, o mais antigo por ouvir publicado depois do atual;
+   * 2. se não houver, o episódio por ouvir mais antigo de todas as outras séries.
+   * Séries com a reprodução automática desligada nunca começam sozinhas.
    */
-  function nextEpisode(state, currentId, opts) {
-    opts = opts || {};
-    const view = opts.view || state.prefs.view || 'date';
-    const order = opts.order || state.prefs.order || 'desc';
+  function nextEpisode(state, currentId) {
     const cur = state.episodes[currentId];
     if (!cur) return null;
-    const sub = state.subs[cur.subId];
-    if (view === 'series' && (!sub || !sub.autoplay)) return null;
-
-    const list = Object.values(state.episodes)
-      .filter(ep => state.subs[ep.subId]
-        && (ep.id === currentId || !state.listened[ep.id])
-        && (view !== 'series' || ep.subId === cur.subId))
-      .sort(compareEpisodes(order));
-    const idx = list.findIndex(ep => ep.id === currentId);
-    for (let i = idx + 1; i < list.length; i++) {
-      const ep = list[i];
-      if (state.listened[ep.id]) continue;
-      if (view === 'date' && !state.subs[ep.subId].autoplay) continue;
-      return ep;
-    }
-    return null;
+    const pending = Object.values(state.episodes)
+      .filter(ep => ep.id !== currentId && state.subs[ep.subId] && !state.listened[ep.id] && state.subs[ep.subId].autoplay)
+      .sort(compareEpisodes('asc'));
+    const sameSeries = pending.find(ep => ep.subId === cur.subId
+      && (ep.pubDate > cur.pubDate || (ep.pubDate === cur.pubDate && ep.id > cur.id)));
+    if (sameSeries) return sameSeries;
+    return pending.find(ep => ep.subId !== cur.subId) || null;
   }
 
   /* ---------- leitura de feeds RSS / Atom ---------- */
