@@ -448,6 +448,7 @@
         <div class="setting-hint">Retoma o último episódio (ou o primeiro da fila) assim que a app abre. Útil com uma automação do telemóvel ao ligar ao carro.</div></div>
         <button class="switch" role="switch" data-action="autostart" aria-checked="${on}" aria-label="Começar a tocar ao abrir"><span></span></button>
       </div>
+      <div class="setting-hint">Versão ${esc(window.CARLOSIFY_VERSION || '')}</div>
       <div class="setting-hint">Link direto para automações: <code class="sel">${esc(location.href.split('#')[0])}#tocar</code></div>
     </section>`;
   }
@@ -867,6 +868,11 @@
    * No carro: recuar e avançar 15 s. Muitos carros só enviam «faixa anterior/seguinte»,
    * por isso esses botões também recuam/avançam 15 s. */
   const CAR_SEEK = 15;
+  /* Recua/avança pedido pelo sistema; mostra um aviso para se ver que o comando chegou */
+  function carSeek(delta) {
+    seekBy(delta);
+    toast((delta > 0 ? 'Avançou ' : 'Recuou ') + Math.abs(delta) + ' s');
+  }
   function setupMediaSession() {
     if (!('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
@@ -874,10 +880,10 @@
       play: () => startPlayback({ fromSystem: true }),
       pause: () => audio.pause(),
       stop: () => audio.pause(),
-      seekbackward: (d) => seekBy(-((d && d.seekOffset) || CAR_SEEK)),
-      seekforward: (d) => seekBy((d && d.seekOffset) || CAR_SEEK),
-      previoustrack: () => seekBy(-CAR_SEEK),
-      nexttrack: () => seekBy(CAR_SEEK),
+      seekbackward: (d) => carSeek(-((d && d.seekOffset) || CAR_SEEK)),
+      seekforward: (d) => carSeek((d && d.seekOffset) || CAR_SEEK),
+      previoustrack: () => carSeek(-CAR_SEEK),
+      nexttrack: () => carSeek(CAR_SEEK),
       seekto: (d) => { if (d && d.seekTime != null && audio.src) { audio.currentTime = d.seekTime; savePosition(); } }
     };
     for (const k of Object.keys(handlers)) {
