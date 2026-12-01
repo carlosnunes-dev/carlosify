@@ -20,7 +20,7 @@ O servidor serve a aplicação e um proxy (`/api/proxy`) que lê o Apple Podcast
 
 ### Num servidor web com PHP (ex.: VPS com Apache/Nginx)
 
-Copia `index.html`, `styles.css`, `core.js`, `app.js` e `proxy.php` para a pasta pública (por exemplo `/carlosify/`). O `proxy.php` (precisa da extensão cURL) faz o mesmo que o proxy do `server.js`, e a app deteta-o sozinha.
+Copia `index.html`, `styles.css`, `core.js`, `app.js`, `proxy.php`, `manifest.webmanifest` e a pasta `icons/` para a pasta pública (por exemplo `/carlosify/`). O `proxy.php` (precisa da extensão cURL) faz o mesmo que o proxy do `server.js`, e a app deteta-o sozinha.
 
 ### Sem servidor
 
@@ -70,4 +70,5 @@ node tests/e2e.js                  # ponta a ponta no Chromium, com a rede simul
 | `app.js` | interface, rede com alternativas e leitor |
 | `server.js` | servidor local com proxy, sem dependências |
 | `proxy.php` | proxy para alojamentos com PHP |
+| `manifest.webmanifest`, `icons/` | ícone e dados para adicionar ao ecrã principal |
 | `tests/` | testes |
