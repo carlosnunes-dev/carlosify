@@ -26,7 +26,7 @@ function makeWav(seconds) {
 }
 const fixtures = path.join(__dirname, 'fixtures');
 fs.mkdirSync(fixtures, { recursive: true });
-fs.writeFileSync(path.join(fixtures, 'silencio.wav'), makeWav(6));
+fs.writeFileSync(path.join(fixtures, 'silencio.wav'), makeWav(40));
 
 /* ---------- feeds de teste ---------- */
 const rfc = ms => new Date(ms).toUTCString();
@@ -37,7 +37,7 @@ function rss(title, eps, channelImg) {
 ${channelImg || ''}
 ${eps.map(e => `<item><title>${e.title}</title><guid>${e.guid}</guid><pubDate>${rfc(NOW - e.age * DAY)}</pubDate>
 <enclosure url="${e.audio || BASE + 'tests/fixtures/silencio.wav?ep=' + e.guid}" type="audio/wav" length="48044"/>
-<itunes:duration>0:06</itunes:duration>${e.img || ''}</item>`).join('\n')}
+<itunes:duration>0:40</itunes:duration>${e.img || ''}</item>`).join('\n')}
 </channel></rss>`;
 }
 const FEEDS = {
@@ -90,6 +90,14 @@ async function main() {
     return route.abort();
   });
 
+  // Regista os controlos de media que a app define (para simular os botões do carro)
+  await context.addInitScript(() => {
+    window.__ms = {};
+    if (navigator.mediaSession) {
+      const orig = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+      navigator.mediaSession.setActionHandler = (a, h) => { window.__ms[a] = h; try { orig(a, h); } catch (e) {} };
+    }
+  });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
@@ -283,9 +291,9 @@ async function main() {
   await page.waitForSelector('.sheet');
   await shot('06-leitor-completo');
   await page.click('.sheet [data-action="fwd"]');
-  assert.ok(await page.evaluate(() => window.Carlosify.audio.currentTime > 5.5));
+  assert.ok(await page.evaluate(() => window.Carlosify.audio.currentTime > 30));
   await page.click('.sheet [data-action="back"]');
-  assert.ok(await page.evaluate(() => window.Carlosify.audio.currentTime < 0.1));
+  assert.ok(await page.evaluate(() => Math.abs(window.Carlosify.audio.currentTime - 18) < 1));
   await page.click('[data-action="close-player"]');
   step('recuo de 15 s e avanço de 30 s');
 
@@ -315,6 +323,49 @@ async function main() {
   assert.equal(await page.locator('.sub-card').count(), 2);
   await shot('08-subscricoes');
   step('secção «Subscrições» com contagem por ouvir');
+
+  /* --- Comandos do carro (Media Session) --- */
+  await go('por-ouvir');
+  await page.click('.ep:has-text("Alfa 13 dias") [data-action="play"]');
+  await waitCurrent('Alfa 13 dias');
+  const t = () => page.evaluate(() => window.Carlosify.audio.currentTime);
+  await page.waitForFunction(() => isFinite(window.Carlosify.audio.duration));
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { window.__ms.pause(); window.Carlosify.audio.currentTime = 20; });
+  await page.waitForFunction(() => Math.abs(window.Carlosify.audio.currentTime - 20) < 0.5);
+  await page.evaluate(() => window.__ms.nexttrack());
+  assert.ok(Math.abs(await t() - 35) < 1, 'faixa seguinte avança 15 s');
+  await page.evaluate(() => window.__ms.previoustrack());
+  assert.ok(Math.abs(await t() - 20) < 1, 'faixa anterior recua 15 s');
+  await page.evaluate(() => window.__ms.seekforward({}));
+  assert.ok(Math.abs(await t() - 35) < 1, 'avançar do sistema: 15 s');
+  await page.evaluate(() => window.__ms.seekbackward({}));
+  assert.ok(Math.abs(await t() - 20) < 1, 'recuar do sistema: 15 s');
+  await page.evaluate(() => window.__ms.play());
+  await page.waitForFunction(() => !window.Carlosify.audio.paused);
+  await page.evaluate(() => window.__ms.pause());
+  await page.waitForFunction(() => window.Carlosify.audio.paused);
+  await page.evaluate(() => window.__ms.play());
+  await page.waitForFunction(() => !window.Carlosify.audio.paused);
+  step('comandos do carro: anterior/seguinte e recuar/avançar = ±15 s, play/pausa');
+
+  /* --- Arranque automático ao abrir e link #tocar --- */
+  await page.evaluate(() => window.__ms.pause());
+  await page.waitForFunction(() => Object.keys(window.Carlosify.state.progress).length > 0);
+  await go('subscricoes');
+  await page.click('[data-action="autostart"]');
+  assert.equal((await S()).prefs.autoStart, true);
+  await page.reload();
+  await page.waitForFunction(() => !window.Carlosify.audio.paused && window.Carlosify.audio.currentTime > 19, null, { timeout: 8000 });
+  step('«Começar a tocar ao abrir»: retoma o episódio na posição guardada');
+  await page.evaluate(() => window.__ms.pause());
+  await page.click('[data-action="autostart"]');
+  // termina o episódio atual sem seguinte e abre o link #tocar: deve tocar o primeiro da fila
+  await page.goto(BASE + '#tocar');
+  await page.waitForFunction(() => !window.Carlosify.audio.paused, null, { timeout: 8000 });
+  assert.equal(await page.evaluate(() => location.hash), '#por-ouvir');
+  step('link #tocar começa a reprodução');
+  await page.evaluate(() => window.__ms.pause());
 
   // Ecrã largo
   await page.setViewportSize({ width: 1280, height: 800 });

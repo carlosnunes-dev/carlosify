@@ -45,6 +45,13 @@ Alguns feeds (por exemplo FeedBurner e feeds.tsf.pt) não permitem pedidos diret
   - «Por série»: só dentro da série; se a série tem a reprodução automática desligada, para.
 - **Capas**: do episódio (iTunes, RSS `<image>`, Media RSS `media:thumbnail`/`media:content`), senão da série, senão um ícone.
 
+## No carro
+
+- Os botões do carro e dos auscultadores (Bluetooth, CarPlay, Android Auto) controlam a app através do sistema: reproduzir/pausa, e **recuar/avançar 15 s**. Os botões «faixa anterior/seguinte» também recuam/avançam 15 s, porque muitos carros só enviam esses.
+- **Começar a tocar ao abrir** (em «Subscrições»): retoma o último episódio, ou o primeiro da fila, quando a app abre.
+- Link para automações: `…/carlosify/#tocar` abre a app e começa a tocar.
+- Uma página web não consegue saber que o telemóvel ligou ao carro. Para arrancar sozinho, cria uma automação no telemóvel que abra o link `#tocar` ao ligar ao Bluetooth do carro (Android: Rotinas/Modos, Tasker ou MacroDroid; iPhone: Atalhos > Automação > CarPlay ou Bluetooth). No Android, a app instalada no ecrã principal pelo Chrome pode começar a tocar sozinha; no iPhone, o Safari exige normalmente um toque em ▶.
+
 ## Testes
 
 ```bash

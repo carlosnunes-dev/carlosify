@@ -215,6 +215,18 @@ h1 {
 .badge.zero { background: var(--surface-2); color: var(--muted); }
 .more { display: flex; justify-content: center; padding: 16px; }
 
+/* ---------- definições ---------- */
+.settings { background: var(--surface); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 14px; display: grid; gap: 8px; }
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+.setting-name { font-weight: 700; }
+.setting-hint { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.setting-hint code { font-size: 12px; background: var(--surface-2); padding: 1px 6px; border-radius: 6px; user-select: all; }
+.switch { width: 52px; height: 32px; border-radius: 999px; border: 0; background: var(--surface-2); position: relative; flex: none; }
+.switch span { position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; border-radius: 50%; background: var(--muted); transition: transform .15s, background .15s; }
+.switch[aria-checked="true"] { background: var(--accent); }
+.switch[aria-checked="true"] span { transform: translateX(20px); background: var(--accent-ink); }
+.mini-sub.warn { color: var(--accent); font-weight: 600; }
+
 /* ---------- navegação ---------- */
 .nav {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;

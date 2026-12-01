@@ -245,7 +245,15 @@
     const h = (location.hash || '').replace('#', '');
     return ROUTES[h] ? h : 'por-ouvir';
   }
-  window.addEventListener('hashchange', () => { listenedLimit = 60; render(); window.scrollTo(0, 0); });
+  window.addEventListener('hashchange', () => {
+    if (location.hash === '#tocar') { handlePlayLink(); return; }
+    listenedLimit = 60; render(); window.scrollTo(0, 0);
+  });
+  function handlePlayLink() {
+    try { history.replaceState(null, '', '#por-ouvir'); } catch (e) { location.hash = 'por-ouvir'; }
+    render();
+    startPlayback();
+  }
 
   function renderNav() {
     const route = currentRoute();
@@ -419,7 +427,7 @@
     if (!subs.length) {
       return head + `<div class="empty">${I.library}<h2>Sem subscrições</h2><p>Quando subscreveres um podcast, ele aparece aqui.</p><a class="btn primary" href="#descobrir">Descobrir podcasts</a></div>`;
     }
-    return head + `<div class="subs">${subs.map(s => {
+    return head + settingsHtml() + `<div class="subs">${subs.map(s => {
       const n = C.pendingCount(state, s.id);
       return `<article class="sub-card">
         ${coverHtml(s.image, '', 'cover')}
@@ -430,6 +438,18 @@
         <button class="btn danger" data-action="unsub" data-sub="${s.id}" aria-label="Cancelar subscrição de ${esc(s.title)}">Cancelar</button>
       </article>`;
     }).join('')}</div>`;
+  }
+
+  function settingsHtml() {
+    const on = !!state.prefs.autoStart;
+    return `<section class="settings" aria-label="Reprodução no carro">
+      <div class="setting">
+        <div style="min-width:0"><div class="setting-name">Começar a tocar ao abrir</div>
+        <div class="setting-hint">Retoma o último episódio (ou o primeiro da fila) assim que a app abre. Útil com uma automação do telemóvel ao ligar ao carro.</div></div>
+        <button class="switch" role="switch" data-action="autostart" aria-checked="${on}" aria-label="Começar a tocar ao abrir"><span></span></button>
+      </div>
+      <div class="setting-hint">Link direto para automações: <code class="sel">${esc(location.href.split('#')[0])}#tocar</code></div>
+    </section>`;
   }
 
   /* =========================================================
@@ -474,6 +494,9 @@
         if (!state.current) break;
         C.markListened(state, state.current, 'manual'); save(); render(); renderPlayer(); toast('Marcado como ouvido.'); break;
       }
+      case 'autostart':
+        state.prefs.autoStart = !state.prefs.autoStart; save(); render();
+        toast(state.prefs.autoStart ? 'A app começa a tocar quando a abrires.' : 'Arranque automático desligado.'); break;
       case 'retry-audio': playEpisode(state.current, { userInitiated: true }); break;
     }
   });
@@ -662,7 +685,10 @@
   }
 
   function onPlayReject(err) {
-    if (err && err.name === 'NotAllowedError') { player.loading = false; renderPlayer(); return; }
+    if (err && err.name === 'NotAllowedError') {
+      player.loading = false; player.blocked = true; renderPlayer();
+      return;
+    }
     if (err && err.name === 'AbortError') return;
     // Erros de rede/formato chegam pelo evento 'error'
   }
@@ -710,10 +736,11 @@
     if (ep && isFinite(audio.duration) && audio.duration > 0) ep.duration = Math.round(audio.duration);
     updateProgressUI();
   });
-  audio.addEventListener('playing', () => { player.loading = false; player.error = ''; renderPlayer(); });
+  audio.addEventListener('playing', () => { player.loading = false; player.error = ''; player.blocked = false; renderPlayer(); });
   audio.addEventListener('waiting', () => { player.loading = true; renderPlayer(); });
-  audio.addEventListener('pause', () => { savePosition(); renderPlayer(); });
-  audio.addEventListener('play', () => renderPlayer());
+  function setPlaybackState(v) { try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = v; } catch (e) {} }
+  audio.addEventListener('pause', () => { savePosition(); setPlaybackState('paused'); renderPlayer(); });
+  audio.addEventListener('play', () => { setPlaybackState('playing'); renderPlayer(); });
   audio.addEventListener('timeupdate', () => {
     updateProgressUI();
     const now = Date.now();
@@ -777,7 +804,7 @@
     mini.innerHTML = `<div class="mini" role="region" aria-label="Leitor">
       <button class="mini-open" data-action="open-player" aria-label="Abrir leitor: ${esc(ep.title)}">
         ${coverHtml(ep.image, sub.image)}
-        <span style="min-width:0;display:grid"><span class="mini-title">${esc(ep.title)}</span><span class="mini-sub">${player.error ? 'Erro na reprodução' : esc(sub.title || '')}</span></span>
+        <span style="min-width:0;display:grid"><span class="mini-title">${esc(ep.title)}</span><span class="mini-sub${player.blocked ? ' warn' : ''}">${player.error ? 'Erro na reprodução' : player.blocked ? 'Toca em ▶ para começar' : esc(sub.title || '')}</span></span>
       </button>
       <button class="icon-btn" data-action="back" aria-label="Recuar 15 segundos">${I.back15}</button>
       <button class="play-btn" data-action="toggle" aria-label="${label}">${playIcon()}</button>
@@ -836,23 +863,56 @@
     if (e.code === 'Space' && !/^(INPUT|TEXTAREA|BUTTON|A|SELECT)$/.test((e.target.tagName || '')) && currentEp()) { e.preventDefault(); togglePlay(); }
   });
 
+  /* Controlos do sistema (ecrã bloqueado, auscultadores, carro por Bluetooth/CarPlay/Android Auto).
+   * No carro: recuar e avançar 15 s. Muitos carros só enviam «faixa anterior/seguinte»,
+   * por isso esses botões também recuam/avançam 15 s. */
+  const CAR_SEEK = 15;
+  function setupMediaSession() {
+    if (!('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    const handlers = {
+      play: () => startPlayback({ fromSystem: true }),
+      pause: () => audio.pause(),
+      stop: () => audio.pause(),
+      seekbackward: (d) => seekBy(-((d && d.seekOffset) || CAR_SEEK)),
+      seekforward: (d) => seekBy((d && d.seekOffset) || CAR_SEEK),
+      previoustrack: () => seekBy(-CAR_SEEK),
+      nexttrack: () => seekBy(CAR_SEEK),
+      seekto: (d) => { if (d && d.seekTime != null && audio.src) { audio.currentTime = d.seekTime; savePosition(); } }
+    };
+    for (const k of Object.keys(handlers)) {
+      try { ms.setActionHandler(k, handlers[k]); } catch (e) { /* ação não suportada neste navegador */ }
+    }
+  }
+
   function updateMediaSession() {
     if (!('mediaSession' in navigator)) return;
     const ep = currentEp();
-    if (!ep) return;
+    if (!ep) { try { navigator.mediaSession.metadata = null; } catch (e) {} return; }
     const sub = state.subs[ep.subId] || {};
     const art = safeUrl(ep.image) || safeUrl(sub.image);
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: ep.title, artist: sub.title || '', album: sub.author || 'Carlosify',
-        artwork: art ? [{ src: art, sizes: '512x512' }] : []
+        artwork: art ? [96, 256, 512].map(n => ({ src: art, sizes: n + 'x' + n })) : []
       });
-      navigator.mediaSession.setActionHandler('play', () => audio.play().catch(onPlayReject));
-      navigator.mediaSession.setActionHandler('pause', () => audio.pause());
-      navigator.mediaSession.setActionHandler('seekbackward', () => seekBy(-15));
-      navigator.mediaSession.setActionHandler('seekforward', () => seekBy(30));
-      navigator.mediaSession.setActionHandler('seekto', (d) => { if (d.seekTime != null) audio.currentTime = d.seekTime; });
     } catch (e) {}
+  }
+
+  /* Começar a ouvir: retoma o episódio do leitor ou, se já foi ouvido, o primeiro da fila. */
+  function startPlayback(opts) {
+    opts = opts || {};
+    let ep = currentEp();
+    if (ep && C.isListened(state, ep.id) && (audio.ended || !audio.currentTime)) ep = null;
+    if (!ep) {
+      const first = C.queue(state, { order: state.prefs.order })[0];
+      if (!first) { if (!opts.silent) toast('Não há episódios por ouvir.'); return false; }
+      playEpisode(first.id);
+      return true;
+    }
+    if (state.current !== ep.id || !audio.getAttribute('src') || player.error) { playEpisode(ep.id); return true; }
+    audio.play().catch(onPlayReject);
+    return true;
   }
 
   /* Retomar o episódio que estava no leitor (em pausa, na posição guardada) */
@@ -872,7 +932,12 @@
     render
   };
 
+  setupMediaSession();
   restorePlayer();
-  render();
-  renderPlayer();
+  if (location.hash === '#tocar') handlePlayLink();
+  else {
+    render();
+    renderPlayer();
+    if (state.prefs.autoStart) startPlayback({ silent: true });
+  }
 })();
