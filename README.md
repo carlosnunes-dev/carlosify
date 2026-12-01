@@ -1,0 +1,66 @@
+# Carlosify
+
+Web app de podcasts pensada para smartphone, em português de Portugal. Sem contas: tudo fica guardado no navegador (localStorage).
+
+## Executar localmente
+
+Precisas do [Node.js](https://nodejs.org) 18 ou mais recente. Não há dependências para instalar.
+
+```bash
+cd carlosify
+node server.js
+```
+
+Abre **http://localhost:8080** no navegador.
+
+- Outra porta: `PORT=3000 node server.js` (no Windows PowerShell: `$env:PORT=3000; node server.js`).
+- Para abrir no telemóvel na mesma rede Wi‑Fi: `HOST=0.0.0.0 node server.js` e abre `http://<IP-do-computador>:8080` no telemóvel.
+
+O servidor serve a aplicação e um proxy (`/api/proxy`) que lê o Apple Podcasts e qualquer feed RSS sem bloqueios de CORS. É a via mais fiável.
+
+### Num servidor web com PHP (ex.: VPS com Apache/Nginx)
+
+Copia `index.html`, `styles.css`, `core.js`, `app.js` e `proxy.php` para a pasta pública (por exemplo `/carlosify/`). O `proxy.php` (precisa da extensão cURL) faz o mesmo que o proxy do `server.js`, e a app deteta-o sozinha.
+
+### Sem servidor
+
+Também funciona em qualquer alojamento estático (GitHub Pages, Netlify, Cloudflare Pages) ou abrindo o `index.html` diretamente. Nesse caso a app tenta, por esta ordem:
+
+1. proxy próprio (`api/proxy` do `server.js` ou `proxy.php`), se existir;
+2. pedido direto (funciona com o Apple Podcasts e com a maioria dos feeds portugueses: Omny/Renascença/Expresso/Observador, RTP, Simplecast…);
+3. JSONP (só para a pesquisa no Apple Podcasts);
+4. proxies públicos (allorigins, codetabs), como último recurso.
+
+Alguns feeds (por exemplo FeedBurner e feeds.tsf.pt) não permitem pedidos diretos do navegador; sem o servidor local dependem dos proxies públicos, que nem sempre estão disponíveis.
+
+## O que faz
+
+- **Descobrir**: pesquisa por nome do podcast ou autor no catálogo português do Apple Podcasts; subscrição por link RSS (aceita também links `podcasts.apple.com`).
+- **Regra dos 14 dias**: ao subscrever, os episódios publicados mais de 14 dias antes ficam como ouvidos; os restantes entram em «Por ouvir». O limite fica guardado na série, e as atualizações seguintes usam essa data.
+- **Por ouvir**: vistas «Por data» e «Por série», ordem invertível (guardada), botão ✓ por episódio, botão «Atualizar». Na vista por série: cancelar subscrição (com confirmação), marcar todos como ouvidos e reprodução automática por série.
+- **Já ouvidos**: episódios terminados, marcados ou classificados pela regra dos 14 dias, com «Voltar à fila».
+- **Subscrições**: capa, nome, número por ouvir e cancelar.
+- **Leitor**: reproduzir/pausa, barra de progresso, −15 s / +30 s, posição guardada, controlos no ecrã bloqueado (Media Session). No fim de um episódio marca-o como ouvido e segue para o próximo segundo a vista e a ordem atuais:
+  - «Por data»: fila global, saltando séries com reprodução automática desligada;
+  - «Por série»: só dentro da série; se a série tem a reprodução automática desligada, para.
+- **Capas**: do episódio (iTunes, RSS `<image>`, Media RSS `media:thumbnail`/`media:content`), senão da série, senão um ícone.
+
+## Testes
+
+```bash
+node --test tests/core.test.js     # lógica: 14 dias, marcação, reposição, próximo episódio
+npm i -D playwright && npx playwright install chromium
+node tests/e2e.js                  # ponta a ponta no Chromium, com a rede simulada
+```
+
+## Ficheiros
+
+| Ficheiro | Função |
+|---|---|
+| `index.html` | estrutura da página |
+| `styles.css` | aspeto (ecrã pequeno primeiro, tema claro e escuro) |
+| `core.js` | lógica sem interface: estado, regra dos 14 dias, filas, leitura de RSS/Atom |
+| `app.js` | interface, rede com alternativas e leitor |
+| `server.js` | servidor local com proxy, sem dependências |
+| `proxy.php` | proxy para alojamentos com PHP |
+| `tests/` | testes |
