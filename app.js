@@ -21,8 +21,11 @@
   let state = C.loadState(storage);
   let saveTimer = null;
   let storageWarned = false;
-  function save(now) {
+  /* save(): guarda uma alteração (e agenda a cópia de segurança).
+   * save(true, true): só garante que o que está em memória fica escrito, sem contar como alteração. */
+  function save(now, flushOnly) {
     clearTimeout(saveTimer);
+    if (!flushOnly) { state.savedAt = Date.now(); scheduleBackup(); }
     const run = () => {
       try { C.saveState(storage, state); }
       catch (e) {
@@ -31,8 +34,8 @@
     };
     if (now) run(); else saveTimer = setTimeout(run, 250);
   }
-  window.addEventListener('pagehide', () => save(true));
-  document.addEventListener('visibilitychange', () => { if (document.hidden) save(true); });
+  window.addEventListener('pagehide', () => { save(true, true); flushBackup(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { save(true, true); flushBackup(); } });
 
   /* =========================================================
    * Utilitários
@@ -233,6 +236,214 @@
   }
 
   /* =========================================================
+   * Cópia de segurança no servidor (sync.php) e em ficheiro
+   * ========================================================= */
+  const backup = { available: null, busy: false, lastAt: 0, error: '', dirty: false };
+  let backupTimer = null;
+
+  function syncAvailable() {
+    if (!backup.available) {
+      backup.available = /^https?:$/.test(location.protocol)
+        ? timedFetch('sync.php?ping=1', 3000).then(r => r.ok ? r.json() : null).then(j => !!(j && j.sync)).catch(() => false)
+        : Promise.resolve(false);
+    }
+    return backup.available;
+  }
+  function syncUrl(code) { return 'sync.php?code=' + encodeURIComponent(code); }
+
+  function scheduleBackup() {
+    if (!state.prefs.syncCode) return;
+    backup.dirty = true;
+    clearTimeout(backupTimer);
+    backupTimer = setTimeout(uploadBackup, 8000);
+  }
+
+  async function uploadBackup() {
+    const code = state.prefs.syncCode;
+    if (!code || backup.busy || !(await syncAvailable())) return;
+    backup.busy = true; backup.dirty = false;
+    try {
+      const res = await fetch(syncUrl(code), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state), credentials: 'omit' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      backup.lastAt = Date.now(); backup.error = '';
+    } catch (e) {
+      backup.dirty = true;
+      backup.error = 'A última cópia falhou (sem ligação ao servidor). Tento de novo na próxima alteração.';
+    } finally {
+      backup.busy = false;
+      updateBackupStatus();
+    }
+  }
+
+  /* Ao sair da app, envia o que ficou por enviar */
+  function flushBackup() {
+    const code = state.prefs.syncCode;
+    if (!code || !backup.dirty) return;
+    clearTimeout(backupTimer);
+    const body = JSON.stringify(state);
+    try {
+      if (body.length < 60000 && navigator.sendBeacon) {
+        if (navigator.sendBeacon(syncUrl(code), new Blob([body], { type: 'application/json' }))) { backup.dirty = false; return; }
+      }
+    } catch (e) {}
+    uploadBackup();
+  }
+
+  async function fetchBackup(code) {
+    const res = await timedFetch(syncUrl(code), 15000);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return C.normalizeState(await res.json());
+  }
+
+  /* Substitui os dados deste dispositivo e recarrega a app */
+  function adoptState(newState, opts) {
+    opts = opts || {};
+    const code = opts.keepCode ? state.prefs.syncCode : newState.prefs.syncCode;
+    audio.pause();
+    state = newState;
+    if (code) state.prefs.syncCode = code;
+    if (opts.touch) state.savedAt = Date.now();
+    try { C.saveState(storage, state); } catch (e) { toast('Não foi possível guardar no navegador.'); return; }
+    if (opts.touch && state.prefs.syncCode) { backup.dirty = true; flushBackupNow(); }
+    else location.reload();
+  }
+  async function flushBackupNow() { await uploadBackup(); location.reload(); }
+
+  function backupSummary(st) {
+    const n = Object.keys(st.subs).length;
+    const when = st.savedAt ? new Date(st.savedAt).toLocaleString('pt-PT', { dateStyle: 'short', timeStyle: 'short' }) : 'data desconhecida';
+    return plural(n, 'série', 'séries') + ', guardada a ' + when;
+  }
+
+  async function activateBackup(code) {
+    code = (code || '').trim();
+    if (code.length < 6) { toast('O código precisa de pelo menos 6 caracteres.'); return; }
+    if (!(await syncAvailable())) { toast('A cópia no servidor só funciona em apensarem.net/carlosify.'); return; }
+    let remote;
+    try { remote = await fetchBackup(code); } catch (e) { toast('Sem ligação ao servidor. Tenta de novo.'); return; }
+    const localHas = Object.keys(state.subs).length > 0;
+    if (remote && Object.keys(remote.subs).length) {
+      if (!localHas) { remote.prefs.syncCode = code; adoptState(remote); return; }
+      modal({
+        title: 'Restaurar a cópia do servidor?',
+        text: 'Já existe uma cópia com este código (' + backupSummary(remote) + '). Restaurar substitui as subscrições deste dispositivo.',
+        confirm: 'Restaurar', cancel: 'Cancelar',
+        onConfirm: () => { remote.prefs.syncCode = code; adoptState(remote); }
+      });
+      return;
+    }
+    state.prefs.syncCode = code;
+    save(true);
+    render();
+    await uploadBackup();
+    toast(backup.error ? backup.error : 'Cópia de segurança ativada.');
+  }
+
+  async function restoreBackup() {
+    const code = state.prefs.syncCode;
+    if (!code) return;
+    let remote;
+    try { remote = await fetchBackup(code); } catch (e) { toast('Sem ligação ao servidor. Tenta de novo.'); return; }
+    if (!remote) { toast('Ainda não há cópia com este código.'); return; }
+    modal({
+      title: 'Restaurar a cópia do servidor?',
+      text: 'Cópia: ' + backupSummary(remote) + '. Substitui os dados deste dispositivo.',
+      confirm: 'Restaurar', cancel: 'Cancelar',
+      onConfirm: () => adoptState(remote, { keepCode: true })
+    });
+  }
+
+  /* Ao abrir: se outro dispositivo guardou algo mais recente, usa essa versão */
+  async function syncOnOpen() {
+    const code = state.prefs.syncCode;
+    if (!code || !(await syncAvailable())) return;
+    try {
+      const remote = await fetchBackup(code);
+      if (remote && remote.savedAt > (state.savedAt || 0) + 1000) {
+        if (!audio.paused) return;
+        remote.prefs.syncCode = code;
+        state = remote;
+        C.saveState(storage, state);
+        if (state.current && !state.episodes[state.current]) state.current = null;
+        restorePlayer(); render(); renderPlayer();
+        toast('Dados atualizados com a cópia mais recente.');
+      } else if (!remote || remote.savedAt < (state.savedAt || 0) - 1000) {
+        backup.dirty = true; uploadBackup();
+      } else {
+        backup.lastAt = remote.savedAt;
+      }
+    } catch (e) { /* sem ligação: fica para a próxima */ }
+  }
+
+  function exportFile() {
+    const blob = new Blob([JSON.stringify(state)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'carlosify-copia-' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast('Ficheiro de cópia criado.');
+  }
+
+  function importFile(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      let data = null;
+      try { data = C.normalizeState(JSON.parse(String(reader.result))); } catch (e) {}
+      if (!data) { toast('Este ficheiro não é uma cópia do Carlosify.'); return; }
+      modal({
+        title: 'Importar esta cópia?',
+        text: 'Cópia: ' + backupSummary(data) + '. Substitui os dados deste dispositivo.',
+        confirm: 'Importar', cancel: 'Cancelar',
+        onConfirm: () => adoptState(data, { keepCode: true, touch: true })
+      });
+    };
+    reader.onerror = () => toast('Não foi possível ler o ficheiro.');
+    reader.readAsText(file);
+  }
+
+  function backupStatusText() {
+    if (backup.busy) return 'A guardar a cópia…';
+    if (backup.error) return backup.error;
+    if (backup.lastAt) return 'Última cópia: ' + new Date(backup.lastAt).toLocaleString('pt-PT', { dateStyle: 'short', timeStyle: 'short' });
+    return 'A cópia é atualizada sozinha depois de cada alteração.';
+  }
+  function updateBackupStatus() {
+    const el = document.getElementById('backup-status');
+    if (el) el.textContent = backupStatusText();
+  }
+
+  function backupHtml() {
+    const code = state.prefs.syncCode;
+    const server = backup.serverOk;
+    let serverPart = '';
+    if (server && code) {
+      serverPart = `<div class="setting-name">Cópia de segurança no servidor: ativa</div>
+        <div class="setting-hint">Código: <code class="sel">${esc(code)}</code>. Usa o mesmo código noutro dispositivo para teres a mesma lista.</div>
+        <div class="setting-hint" id="backup-status">${esc(backupStatusText())}</div>
+        <div class="controls"><button class="btn" data-action="backup-restore">Restaurar do servidor</button><button class="btn" data-action="backup-off">Desativar</button></div>`;
+    } else if (server) {
+      serverPart = `<div class="setting-name">Cópia de segurança no servidor</div>
+        <div class="setting-hint">Escolhe um código pessoal (mínimo 6 caracteres) e guarda-o. Se perderes os dados, ou noutro dispositivo, escreve o mesmo código para recuperar tudo.</div>
+        <form class="search" data-form="backup">
+          <label class="sr-only" for="sync-code">Código pessoal</label>
+          <input class="field" id="sync-code" name="code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Código pessoal" minlength="6" maxlength="64">
+          <button class="btn primary" type="submit">Ativar</button>
+        </form>`;
+    }
+    return `<section class="settings" aria-label="Cópia de segurança">
+      ${serverPart}
+      <div class="setting-name">Cópia em ficheiro</div>
+      <div class="controls">
+        <button class="btn" data-action="export">Exportar</button>
+        <label class="btn" for="import-file">Importar</label>
+        <input class="sr-only" id="import-file" type="file" accept="application/json,.json">
+      </div>
+    </section>`;
+  }
+
+  /* =========================================================
    * Navegação
    * ========================================================= */
   const ROUTES = {
@@ -346,7 +557,7 @@
     </div>`;
     const head = topbar('Por ouvir', items.length ? plural(items.length, 'episódio', 'episódios') : '', controls);
     if (!subsCount) {
-      return head + `<div class="empty">${I.search}<h2>Ainda não tens subscrições</h2><p>Procura um podcast ou cola um link RSS para começar a tua fila.</p><a class="btn primary" href="#descobrir">Descobrir podcasts</a></div>`;
+      return head + `<div class="empty">${I.search}<h2>Ainda não tens subscrições</h2><p>Procura um podcast ou cola um link RSS para começar a tua fila. Se tinhas uma cópia de segurança, restaura-a em «Subscrições».</p><a class="btn primary" href="#descobrir">Descobrir podcasts</a></div>`;
     }
     if (!items.length) {
       return head + `<div class="empty">${I.done}<h2>Estás em dia</h2><p>Não há episódios por ouvir. Usa «Atualizar» para procurar novos episódios.</p></div>`;
@@ -425,9 +636,9 @@
     const subs = Object.values(state.subs).sort((a, b) => a.title.localeCompare(b.title, 'pt'));
     const head = topbar('Subscrições', subs.length ? plural(subs.length, 'série', 'séries') : '');
     if (!subs.length) {
-      return head + `<div class="empty">${I.library}<h2>Sem subscrições</h2><p>Quando subscreveres um podcast, ele aparece aqui.</p><a class="btn primary" href="#descobrir">Descobrir podcasts</a></div>`;
+      return head + `<div class="empty">${I.library}<h2>Sem subscrições</h2><p>Quando subscreveres um podcast, ele aparece aqui. Se tinhas uma cópia de segurança, restaura-a abaixo.</p><a class="btn primary" href="#descobrir">Descobrir podcasts</a></div>` + backupHtml() + settingsHtml();
     }
-    return head + settingsHtml() + `<div class="subs">${subs.map(s => {
+    return head + settingsHtml() + backupHtml() + `<div class="subs">${subs.map(s => {
       const n = C.pendingCount(state, s.id);
       return `<article class="sub-card">
         ${coverHtml(s.image, '', 'cover')}
@@ -498,7 +709,18 @@
       case 'autostart':
         state.prefs.autoStart = !state.prefs.autoStart; save(); render();
         toast(state.prefs.autoStart ? 'A app começa a tocar quando a abrires.' : 'Arranque automático desligado.'); break;
+      case 'export': exportFile(); break;
+      case 'backup-restore': restoreBackup(); break;
+      case 'backup-off':
+        delete state.prefs.syncCode; save(true); render(); toast('Cópia no servidor desativada. A cópia já guardada continua lá.'); break;
       case 'retry-audio': playEpisode(state.current, { userInitiated: true }); break;
+    }
+  });
+
+  document.addEventListener('change', (e) => {
+    if (e.target && e.target.id === 'import-file' && e.target.files && e.target.files[0]) {
+      importFile(e.target.files[0]);
+      e.target.value = '';
     }
   });
 
@@ -508,6 +730,7 @@
     e.preventDefault();
     if (form.dataset.form === 'search') doSearch(form.q.value.trim());
     if (form.dataset.form === 'rss') subscribeRss(form.rss.value.trim());
+    if (form.dataset.form === 'backup') activateBackup(form.code.value);
   });
 
   async function doSearch(q) {
@@ -938,6 +1161,7 @@
     render
   };
 
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
   setupMediaSession();
   restorePlayer();
   if (location.hash === '#tocar') handlePlayLink();
@@ -946,4 +1170,9 @@
     renderPlayer();
     if (state.prefs.autoStart) startPlayback({ silent: true });
   }
+  syncAvailable().then(ok => {
+    backup.serverOk = ok;
+    if (ok && currentRoute() === 'subscricoes' && !document.activeElement.matches('input')) render();
+    if (ok) syncOnOpen();
+  });
 })();

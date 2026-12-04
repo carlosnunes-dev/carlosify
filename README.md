@@ -46,6 +46,12 @@ Alguns feeds (por exemplo FeedBurner e feeds.tsf.pt) não permitem pedidos diret
   - séries com a reprodução automática desligada nunca começam sozinhas.
 - **Capas**: do episódio (iTunes, RSS `<image>`, Media RSS `media:thumbnail`/`media:content`), senão da série, senão um ícone.
 
+## Cópia de segurança
+
+- Os dados vivem no navegador. Para não os perder, em «Subscrições» escolhe um **código pessoal**: a app guarda uma cópia no servidor (`sync.php`, só no VPS) depois de cada alteração. Noutro dispositivo, ou depois de perder os dados, escreve o mesmo código para recuperar tudo. Ao abrir, a app usa a cópia mais recente.
+- As cópias ficam em `carlosify/dados/` no servidor (acesso direto bloqueado por `.htaccess`), com a cópia anterior em `.anterior`.
+- **Exportar/Importar** guarda ou lê os dados num ficheiro `.json` (funciona em qualquer alojamento).
+
 ## No carro
 
 - Os botões do carro e dos auscultadores (Bluetooth, CarPlay, Android Auto) controlam a app através do sistema: reproduzir/pausa, e **recuar/avançar 15 s**. Os botões «faixa anterior/seguinte» também recuam/avançam 15 s, porque muitos carros só enviam esses.
@@ -71,5 +77,6 @@ node tests/e2e.js                  # ponta a ponta no Chromium, com a rede simul
 | `app.js` | interface, rede com alternativas e leitor |
 | `server.js` | servidor local com proxy, sem dependências |
 | `proxy.php` | proxy para alojamentos com PHP |
+| `sync.php` | cópia de segurança dos dados no servidor (PHP) |
 | `manifest.webmanifest`, `icons/` | ícone e dados para adicionar ao ecrã principal |
 | `tests/` | testes |

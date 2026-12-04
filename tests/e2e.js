@@ -72,6 +72,7 @@ async function main() {
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'pt-PT' });
   const proxied = [];
+  const syncStore = {};
   // Rede simulada: o proxy local responde com os feeds de teste; os pedidos externos são bloqueados.
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url());
@@ -84,6 +85,13 @@ async function main() {
       }
       if (FEEDS[target]) return route.fulfill({ contentType: 'application/xml', body: FEEDS[target] });
       return route.fulfill({ status: 404, body: 'nada' });
+    }
+    if (url.pathname.endsWith('/sync.php')) {
+      if (url.searchParams.get('ping')) return route.fulfill({ contentType: 'application/json', body: '{"sync":true}' });
+      const code = url.searchParams.get('code');
+      if (route.request().method() === 'POST') { syncStore[code] = route.request().postData(); return route.fulfill({ contentType: 'application/json', body: '{"ok":true}' }); }
+      if (!syncStore[code]) return route.fulfill({ status: 404, contentType: 'application/json', body: '{"erro":"Sem cópia"}' });
+      return route.fulfill({ contentType: 'application/json', body: syncStore[code] });
     }
     if (url.hostname === 'img.test') return route.fulfill({ contentType: 'image/png', body: PNG });
     if (url.hostname === '127.0.0.1') return route.continue();
@@ -313,6 +321,50 @@ async function main() {
   assert.equal(await page.locator('.sub-card').count(), 2);
   await shot('08-subscricoes');
   step('secção «Subscrições» com contagem por ouvir');
+
+  /* --- Cópia de segurança no servidor e em ficheiro --- */
+  await page.waitForSelector('[data-form="backup"]');
+  await page.fill('#sync-code', 'codigo-teste');
+  await page.click('[data-form="backup"] button');
+  await page.waitForFunction(() => document.querySelector('#backup-status'));
+  await page.waitForFunction(() => true);
+  for (let i = 0; i < 40 && !syncStore['codigo-teste']; i++) await page.waitForTimeout(100);
+  assert.equal(Object.keys(JSON.parse(syncStore['codigo-teste']).subs).length, 2, 'cópia guardada no servidor');
+  step('cópia de segurança ativada com código pessoal');
+
+  const dl = page.waitForEvent('download');
+  await page.click('[data-action="export"]');
+  const download = await dl;
+  const exported = path.join(fixtures, 'copia.json');
+  await download.saveAs(exported);
+  assert.equal(Object.keys(JSON.parse(fs.readFileSync(exported, 'utf8')).subs).length, 2);
+  step('exportar para ficheiro');
+
+  // Perda de dados: o navegador apaga tudo
+  await page.goto(BASE + 'manifest.webmanifest').catch(() => {});
+  await page.evaluate(() => { localStorage.clear(); });
+  await page.goto(BASE + '#por-ouvir');
+  await page.waitForFunction(() => window.Carlosify && Object.keys(window.Carlosify.state.subs).length === 0);
+  await go('subscricoes');
+  await page.waitForSelector('[data-form="backup"]');
+  await page.fill('#sync-code', 'codigo-teste');
+  await Promise.all([page.waitForNavigation(), page.click('[data-form="backup"] button')]);
+  await page.waitForFunction(() => window.Carlosify && Object.keys(window.Carlosify.state.subs).length === 2);
+  assert.equal((await S()).prefs.syncCode, 'codigo-teste');
+  step('depois de perder os dados, o mesmo código restaura as subscrições');
+
+  // Importar de ficheiro
+  await page.goto(BASE + 'manifest.webmanifest').catch(() => {});
+  await page.evaluate(() => { localStorage.clear(); });
+  await page.goto(BASE + '#por-ouvir');
+  await page.waitForFunction(() => window.Carlosify && Object.keys(window.Carlosify.state.subs).length === 0);
+  await go('subscricoes');
+  await page.setInputFiles('#import-file', exported);
+  await page.waitForSelector('.modal');
+  await Promise.all([page.waitForNavigation(), page.click('.modal [data-m="ok"]')]);
+  await page.waitForFunction(() => window.Carlosify && Object.keys(window.Carlosify.state.subs).length === 2);
+  step('importar de ficheiro');
+  await go('subscricoes');
 
   /* --- Comandos do carro (Media Session) --- */
   await go('por-ouvir');

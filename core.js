@@ -47,28 +47,34 @@
       listened: {},   // id -> { at, reason: 'auto' | 'manual' | 'finished' | 'batch' }
       progress: {},   // id -> segundos
       prefs: { view: 'date', order: 'desc' },
-      current: null   // id do episódio no leitor
+      current: null,  // id do episódio no leitor
+      savedAt: 0      // momento da última alteração (para a cópia de segurança)
+    };
+  }
+
+  /** Normaliza dados vindos do navegador, de um ficheiro ou da cópia no servidor. */
+  function normalizeState(data) {
+    const base = emptyState();
+    if (!data || typeof data !== 'object' || typeof data.subs !== 'object' || !data.subs) return null;
+    return {
+      version: 1,
+      subs: data.subs || {},
+      episodes: data.episodes || {},
+      listened: data.listened || {},
+      progress: data.progress || {},
+      prefs: Object.assign(base.prefs, data.prefs || {}),
+      current: data.current || null,
+      savedAt: Number(data.savedAt) || 0
     };
   }
 
   function loadState(storage) {
-    const base = emptyState();
     try {
       const raw = storage && storage.getItem(STORAGE_KEY);
-      if (!raw) return base;
-      const data = JSON.parse(raw);
-      if (!data || typeof data !== 'object') return base;
-      return {
-        version: 1,
-        subs: data.subs || {},
-        episodes: data.episodes || {},
-        listened: data.listened || {},
-        progress: data.progress || {},
-        prefs: Object.assign(base.prefs, data.prefs || {}),
-        current: data.current || null
-      };
+      if (!raw) return emptyState();
+      return normalizeState(JSON.parse(raw)) || emptyState();
     } catch (e) {
-      return base;
+      return emptyState();
     }
   }
 
@@ -462,7 +468,7 @@
   return {
     DAY, CUTOFF_DAYS, STORAGE_KEY,
     hash, subIdFor, episodeIdFor, normalizeFeedUrl,
-    emptyState, loadState, saveState,
+    emptyState, normalizeState, loadState, saveState,
     addSubscription, mergeEpisodes, updateSubscriptionMeta, unsubscribe, setAutoplay,
     isListened, markListened, markAllListened, requeue,
     queue, queueBySeries, listenedList, pendingCount, nextEpisode,
