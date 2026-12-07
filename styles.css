@@ -82,6 +82,8 @@ h1 {
   background: var(--surface); font-weight: 600; font-size: 14px; white-space: nowrap;
 }
 .btn:hover { border-color: var(--muted); }
+a.btn, label.btn { text-decoration: none; color: var(--ink); cursor: pointer; }
+a.btn.primary { color: var(--accent-ink); }
 .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .btn.danger { color: var(--danger); }
 .btn.danger.solid { background: var(--danger); color: var(--bg); border-color: var(--danger); }
@@ -206,6 +208,11 @@ h1 {
   background: var(--surface); border-radius: var(--radius); padding: 10px;
 }
 .sub-card .cover, .sub-card .cover-ph { width: 64px; height: 64px; }
+.sub-open { grid-column: 1 / 3; display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; align-items: center; color: inherit; text-decoration: none; min-width: 0; border-radius: 10px; }
+.sub-open:hover .sub-name { color: var(--accent); }
+.series-head { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; align-items: center; }
+.series-head .cover, .series-head .cover-ph { width: 64px; height: 64px; }
+.series-title { font-size: 22px; overflow-wrap: anywhere; }
 .sub-name { font-weight: 700; line-height: 1.25; }
 .sub-meta { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .badge {

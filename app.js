@@ -94,6 +94,7 @@
     mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>',
     rss: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 11a8 8 0 0 1 8 8M5 5a14 14 0 0 1 14 14"/><circle cx="6" cy="18" r="1.5" fill="currentColor"/></svg>',
     auto: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h11a4 4 0 0 1 0 8H9"/><path d="m12 18-3-3 3-3"/></svg>',
+    chevronLeft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>',
     chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
     loader: '<svg class="spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9" /></svg>',
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>'
@@ -300,7 +301,7 @@
   function adoptState(newState, opts) {
     opts = opts || {};
     const code = opts.keepCode ? state.prefs.syncCode : newState.prefs.syncCode;
-    audio.pause();
+    userPause();
     state = newState;
     if (code) state.prefs.syncCode = code;
     if (opts.touch) state.savedAt = Date.now();
@@ -454,11 +455,15 @@
   };
   function currentRoute() {
     const h = (location.hash || '').replace('#', '');
+    if (/^serie-/.test(h) && state.subs[h.slice(6)]) return 'serie';
     return ROUTES[h] ? h : 'por-ouvir';
   }
+  const seriesUi = { id: null, q: '', limit: 50 };
   window.addEventListener('hashchange', () => {
     if (location.hash === '#tocar') { handlePlayLink(); return; }
-    listenedLimit = 60; render(); window.scrollTo(0, 0);
+    listenedLimit = 60;
+    if (currentRoute() === 'serie') { const id = location.hash.slice(7); if (seriesUi.id !== id) Object.assign(seriesUi, { id, q: '', limit: 50 }); }
+    render(); window.scrollTo(0, 0);
   });
   function handlePlayLink() {
     try { history.replaceState(null, '', '#por-ouvir'); } catch (e) { location.hash = 'por-ouvir'; }
@@ -472,7 +477,8 @@
     $('#nav').innerHTML = Object.keys(ROUTES).map(k => {
       const r = ROUTES[k];
       const dot = k === 'por-ouvir' && pending ? `<span class="dot">${pending > 99 ? '99+' : pending}</span>` : '';
-      return `<a href="#${k}" ${k === route ? 'aria-current="page"' : ''}>${r.icon}<span>${r.label}</span>${dot}</a>`;
+      const active = k === route || (route === 'serie' && k === 'subscricoes');
+      return `<a href="#${k}" ${active ? 'aria-current="page"' : ''}>${r.icon}<span>${r.label}</span>${dot}</a>`;
     }).join('');
   }
 
@@ -494,8 +500,9 @@
     if (route === 'por-ouvir') view.innerHTML = viewQueue();
     else if (route === 'ja-ouvidos') view.innerHTML = viewListened();
     else if (route === 'descobrir') view.innerHTML = viewDiscover();
+    else if (route === 'serie') view.innerHTML = viewSeries();
     else view.innerHTML = viewSubs();
-    document.title = ROUTES[route].label + ' · Carlosify';
+    document.title = (route === 'serie' ? state.subs[seriesUi.id].title : ROUTES[route].label) + ' · Carlosify';
   }
 
   function topbar(title, countText, extra) {
@@ -517,8 +524,12 @@
     if (prog && ep.duration) meta.push(esc('faltam ' + fmtDuration(Math.max(60, ep.duration - prog))));
     else if (ep.duration) meta.push(esc(fmtDuration(ep.duration)));
     const bar = prog && ep.duration ? `<div class="ep-bar"><span style="width:${Math.min(100, prog / ep.duration * 100).toFixed(1)}%"></span></div>` : '';
+    const isListened = !!state.listened[ep.id];
+    if (opts.series) opts.listened = isListened;
     const listenedInfo = opts.listened ? reasonTag(state.listened[ep.id]) : '';
-    const action = opts.listened
+    const action = opts.series && isListened
+      ? `<button class="btn" data-action="requeue" data-id="${ep.id}" aria-label="Marcar como não ouvido: ${esc(ep.title)}">${I.undo}<span>Não ouvido</span></button>`
+      : opts.listened
       ? `<button class="btn" data-action="requeue" data-id="${ep.id}" aria-label="Voltar à fila: ${esc(ep.title)}">${I.undo}<span>Voltar à fila</span></button>`
       : `<button class="check-btn" data-action="mark" data-id="${ep.id}" aria-label="Marcar como ouvido: ${esc(ep.title)}" title="Marcar como ouvido">${I.check}</button>`;
     return `<li class="ep${playing ? ' playing' : ''}" data-ep="${ep.id}">
@@ -632,6 +643,45 @@
       ${rssStatus}`;
   }
 
+  function viewSeries() {
+    const s = state.subs[seriesUi.id];
+    return `<header class="topbar">
+        <div class="topbar-row"><a class="btn" href="#subscricoes" aria-label="Voltar às subscrições">${I.chevronLeft}<span>Subscrições</span></a></div>
+        <div class="series-head">${coverHtml(s.image, '', 'cover')}<div style="min-width:0"><h1 class="series-title">${esc(s.title)}</h1>
+          <div class="count" id="serie-count">${esc(seriesCountText())}</div></div></div>
+        <form class="search" data-form="serie" role="search">
+          <label class="sr-only" for="serie-q">Pesquisar episódios desta série</label>
+          <input class="field" id="serie-q" type="search" placeholder="Pesquisar episódios" value="${esc(seriesUi.q)}" autocomplete="off" enterkeyhint="search">
+        </form>
+      </header><div id="serie-list">${seriesListHtml()}</div>`;
+  }
+  function seriesListHtml() {
+    const s = state.subs[seriesUi.id];
+    if (!s) return '';
+    const items = C.seriesEpisodes(state, s.id, seriesUi.q);
+    if (!items.length) return `<div class="empty">${I.search}<h2>Sem resultados</h2><p>Nenhum episódio desta série tem «${esc(seriesUi.q)}» no título.</p></div>`;
+    const shown = items.slice(0, seriesUi.limit);
+    const more = items.length > shown.length
+      ? `<div class="more"><button class="btn" data-action="serie-more">Carregar mais (${items.length - shown.length})</button></div>` : '';
+    return `<p class="hint">${seriesUi.q ? plural(items.length, 'resultado', 'resultados') + ' · ' : ''}A mostrar ${shown.length} de ${items.length}</p>
+      <ul class="list">${shown.map(ep => epRow(ep, { series: true })).join('')}</ul>${more}`;
+  }
+  function seriesCountText() {
+    const s = state.subs[seriesUi.id];
+    const total = C.seriesEpisodes(state, s.id, '').length;
+    return (s.author ? s.author + ' · ' : '') + plural(total, 'episódio', 'episódios') + ' · ' + C.pendingCount(state, s.id) + ' por ouvir';
+  }
+  function renderSeriesList() {
+    const c = document.getElementById('serie-count');
+    if (c) c.textContent = seriesCountText();
+    renderNav();
+    const el = document.getElementById('serie-list');
+    if (el) el.innerHTML = seriesListHtml(); else render();
+  }
+  document.addEventListener('input', (e) => {
+    if (e.target && e.target.id === 'serie-q') { seriesUi.q = e.target.value; seriesUi.limit = 50; renderSeriesList(); }
+  });
+
   function viewSubs() {
     const subs = Object.values(state.subs).sort((a, b) => a.title.localeCompare(b.title, 'pt'));
     const head = topbar('Subscrições', subs.length ? plural(subs.length, 'série', 'séries') : '');
@@ -641,11 +691,13 @@
     return head + settingsHtml() + backupHtml() + `<div class="subs">${subs.map(s => {
       const n = C.pendingCount(state, s.id);
       return `<article class="sub-card">
-        ${coverHtml(s.image, '', 'cover')}
-        <div style="min-width:0">
-          <div class="sub-name">${esc(s.title)}</div>
-          <div class="sub-meta">${s.author ? esc(s.author) + ' · ' : ''}<span class="badge ${n ? '' : 'zero'}">${n}</span> por ouvir</div>
-        </div>
+        <a class="sub-open" href="#serie-${s.id}" aria-label="Ver episódios de ${esc(s.title)}">
+          ${coverHtml(s.image, '', 'cover')}
+          <div style="min-width:0">
+            <div class="sub-name">${esc(s.title)}</div>
+            <div class="sub-meta">${s.author ? esc(s.author) + ' · ' : ''}<span class="badge ${n ? '' : 'zero'}">${n}</span> por ouvir</div>
+          </div>
+        </a>
         <button class="btn danger" data-action="unsub" data-sub="${s.id}" aria-label="Cancelar subscrição de ${esc(s.title)}">Cancelar</button>
       </article>`;
     }).join('')}</div>`;
@@ -658,6 +710,11 @@
         <div style="min-width:0"><div class="setting-name">Começar a tocar ao abrir</div>
         <div class="setting-hint">Retoma o último episódio (ou o primeiro da fila) assim que a app abre. Útil com uma automação do telemóvel ao ligar ao carro.</div></div>
         <button class="switch" role="switch" data-action="autostart" aria-checked="${on}" aria-label="Começar a tocar ao abrir"><span></span></button>
+      </div>
+      <div class="setting">
+        <div style="min-width:0"><div class="setting-name">Retomar ao ligar ao carro</div>
+        <div class="setting-hint">Se a reprodução parou porque o Bluetooth desligou (recua 30 s), retoma quando o telemóvel voltar a ligar, com a app aberta.</div></div>
+        <button class="switch" role="switch" data-action="btresume" aria-checked="${state.prefs.btResume !== false}" aria-label="Retomar ao ligar ao carro"><span></span></button>
       </div>
       <div class="setting-hint">Versão ${esc(window.CARLOSIFY_VERSION || '')}</div>
       <div class="setting-hint">Link direto para automações: <code class="sel">${esc(location.href.split('#')[0])}#tocar</code></div>
@@ -677,10 +734,11 @@
       case 'play': playEpisode(id, { userInitiated: true }); break;
       case 'mark':
         C.markListened(state, id, 'manual');
+        if (currentRoute() === 'serie') { save(); renderSeriesList(); renderNav(); toast('Marcado como ouvido.'); break; }
         if (state.current === id && !audio.paused) { /* continua a tocar; fica marcado */ }
         save(); render(); toast('Marcado como ouvido.'); break;
       case 'requeue':
-        C.requeue(state, id); save(); render(); toast('Voltou à fila «Por ouvir».'); break;
+        C.requeue(state, id); save(); if (currentRoute() === 'serie') renderSeriesList(); else render(); toast('Marcado como não ouvido. Está em «Por ouvir».'); break;
       case 'markall': {
         const s = state.subs[subId];
         const n = C.markAllListened(state, subId);
@@ -710,6 +768,10 @@
         state.prefs.autoStart = !state.prefs.autoStart; save(); render();
         toast(state.prefs.autoStart ? 'A app começa a tocar quando a abrires.' : 'Arranque automático desligado.'); break;
       case 'export': exportFile(); break;
+      case 'btresume':
+        state.prefs.btResume = state.prefs.btResume === false; save(); render();
+        toast(state.prefs.btResume ? 'Retoma ao ligar ao carro.' : 'Não retoma ao ligar ao carro.'); break;
+      case 'serie-more': seriesUi.limit += 50; renderSeriesList(); break;
       case 'backup-restore': restoreBackup(); break;
       case 'backup-off':
         delete state.prefs.syncCode; save(true); render(); toast('Cópia no servidor desativada. A cópia já guardada continua lá.'); break;
@@ -731,6 +793,7 @@
     if (form.dataset.form === 'search') doSearch(form.q.value.trim());
     if (form.dataset.form === 'rss') subscribeRss(form.rss.value.trim());
     if (form.dataset.form === 'backup') activateBackup(form.code.value);
+    if (form.dataset.form === 'serie') { const i = form.querySelector('input'); if (i) i.blur(); }
   });
 
   async function doSearch(q) {
@@ -897,6 +960,9 @@
       return;
     }
     savePosition();
+    player.userPaused = true;      // a troca de ficheiro dispara «pause»: não é uma pausa do sistema
+    clearTimeout(player.retryTimer);
+    if (state.current !== id) player.retries = 0;
     state.current = id;
     player.error = '';
     player.loading = true;
@@ -920,7 +986,7 @@
   function togglePlay() {
     if (!currentEp()) return;
     if (!audio.src || player.error) { playEpisode(state.current, { userInitiated: true }); return; }
-    if (audio.paused) audio.play().catch(onPlayReject); else audio.pause();
+    if (audio.paused) audio.play().catch(onPlayReject); else userPause();
   }
 
   function seekBy(delta) {
@@ -943,7 +1009,7 @@
   }
 
   function stopPlayer() {
-    audio.pause();
+    userPause();
     audio.removeAttribute('src');
     audio.load();
     state.current = null;
@@ -960,12 +1026,32 @@
     if (ep && isFinite(audio.duration) && audio.duration > 0) ep.duration = Math.round(audio.duration);
     updateProgressUI();
   });
-  audio.addEventListener('playing', () => { player.loading = false; player.error = ''; player.blocked = false; renderPlayer(); });
-  audio.addEventListener('waiting', () => { player.loading = true; renderPlayer(); });
+  audio.addEventListener('playing', () => {
+    player.loading = false; player.error = ''; player.blocked = false; player.userPaused = false;
+    player.resumeOnDevice = false;
+    clearTimeout(player.stallTimer);
+    renderPlayer();
+  });
+  audio.addEventListener('waiting', () => { player.loading = true; renderPlayer(); watchStall(); });
+  audio.addEventListener('stalled', watchStall);
+  function userPause() { if (!audio.paused) player.userPaused = true; audio.pause(); }
   function setPlaybackState(v) { try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = v; } catch (e) {} }
-  audio.addEventListener('pause', () => { savePosition(); setPlaybackState('paused'); renderPlayer(); });
+  audio.addEventListener('pause', () => {
+    clearTimeout(player.stallTimer);
+    const systemPause = !player.userPaused && !audio.ended && !player.error && (audio.currentTime || 0) > 1;
+    player.userPaused = false;
+    if (systemPause) {
+      // Pausa que não veio da app nem dos botões (ex.: Bluetooth desligado, chamada): recua 30 s
+      audio.currentTime = Math.max(0, (audio.currentTime || 0) - SYSTEM_PAUSE_REWIND);
+      player.resumeOnDevice = true;
+      toast('Pausado (Bluetooth desligado ou outra app). Recuou ' + SYSTEM_PAUSE_REWIND + ' s.');
+    }
+    savePosition(); setPlaybackState('paused'); renderPlayer();
+  });
   audio.addEventListener('play', () => { setPlaybackState('playing'); renderPlayer(); });
   audio.addEventListener('timeupdate', () => {
+    if (audio.currentTime > 0) player.lastTime = audio.currentTime;
+    if (!audio.paused && audio.currentTime > 0) { clearTimeout(player.stallTimer); if (player.retries && audio.currentTime > player.retryFrom + 20) player.retries = 0; }
     updateProgressUI();
     const now = Date.now();
     if (now - player.lastSaved > 5000) { player.lastSaved = now; savePosition(); }
@@ -974,6 +1060,7 @@
     if (!audio.getAttribute('src')) return;
     const code = audio.error ? audio.error.code : 0;
     player.loading = false;
+    if (scheduleRetry()) return;
     player.error = code === 4
       ? 'Não foi possível reproduzir este episódio: o ficheiro de áudio não está disponível ou o formato não é suportado.'
       : 'A reprodução falhou por um problema de rede. Verifica a ligação e tenta de novo.';
@@ -981,6 +1068,40 @@
     toast(player.error);
   });
   audio.addEventListener('ended', onEnded);
+
+  /* Novas tentativas quando a reprodução falha (rede, ficheiro que não carrega, áudio parado) */
+  const RETRY_DELAYS = window.__carlosifyRetryDelays || [2000, 5000, 10000, 20000];
+  const SYSTEM_PAUSE_REWIND = 30;
+  function scheduleRetry() {
+    const id = state.current;
+    if (!id || (player.retries || 0) >= RETRY_DELAYS.length) return false;
+    const n = player.retries = (player.retries || 0) + 1;
+    const from = Math.max(player.lastTime || 0, state.progress[id] || 0);
+    player.retryFrom = from;
+    player.loading = true;
+    renderPlayer();
+    toast('A reprodução falhou. A tentar de novo (' + n + '/' + RETRY_DELAYS.length + ')…');
+    clearTimeout(player.retryTimer);
+    player.retryTimer = setTimeout(() => {
+      if (state.current !== id) return;
+      const ep = state.episodes[id];
+      player.userPaused = true;
+      player.error = '';
+      player.pendingSeek = from;
+      audio.src = ep.audio + (ep.audio.includes('?') ? '&' : '?') + 'tentativa=' + n;
+      audio.load();
+      audio.play().catch(onPlayReject);
+    }, RETRY_DELAYS[n - 1]);
+    return true;
+  }
+  /* Se o áudio fica parado à espera de dados mais de 20 s, conta como falha */
+  function watchStall() {
+    clearTimeout(player.stallTimer);
+    if (audio.paused) return;
+    player.stallTimer = setTimeout(() => {
+      if (!audio.paused && audio.readyState < 3 && state.current) scheduleRetry();
+    }, 20000);
+  }
 
   function onEnded() {
     const id = state.current;
@@ -1101,8 +1222,8 @@
     const ms = navigator.mediaSession;
     const handlers = {
       play: () => startPlayback({ fromSystem: true }),
-      pause: () => audio.pause(),
-      stop: () => audio.pause(),
+      pause: () => userPause(),
+      stop: () => userPause(),
       seekbackward: (d) => carSeek(-((d && d.seekOffset) || CAR_SEEK)),
       seekforward: (d) => carSeek((d && d.seekOffset) || CAR_SEEK),
       previoustrack: () => carSeek(-CAR_SEEK),
@@ -1162,6 +1283,19 @@
   };
 
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+  try {
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+      navigator.mediaDevices.addEventListener('devicechange', () => {
+        if (state.prefs.btResume === false) return;
+        if (!player.resumeOnDevice || !audio.paused || !currentEp()) return;
+        setTimeout(() => {
+          if (!player.resumeOnDevice || !audio.paused) return;
+          audio.play().then(() => toast('Ligado ao carro: a retomar.')).catch(onPlayReject);
+        }, 1500);
+      });
+    }
+  } catch (e) {}
+  if (currentRoute() === 'serie') seriesUi.id = location.hash.slice(7);
   setupMediaSession();
   restorePlayer();
   if (location.hash === '#tocar') handlePlayLink();

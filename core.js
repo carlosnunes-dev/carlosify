@@ -258,8 +258,8 @@
 
   /**
    * Próximo episódio a tocar quando `currentId` termina (igual nas duas vistas):
-   * 1. o episódio seguinte da mesma série, ou seja, o mais antigo por ouvir publicado depois do atual;
-   * 2. se não houver, o episódio por ouvir mais antigo de todas as outras séries.
+   * 1. o episódio da mesma série lançado a seguir ao atual (o mais antigo por ouvir publicado depois dele);
+   * 2. se não houver, o episódio por ouvir mais antigo de todas as séries.
    * Séries com a reprodução automática desligada nunca começam sozinhas.
    */
   function nextEpisode(state, currentId) {
@@ -270,8 +270,19 @@
       .sort(compareEpisodes('asc'));
     const sameSeries = pending.find(ep => ep.subId === cur.subId
       && (ep.pubDate > cur.pubDate || (ep.pubDate === cur.pubDate && ep.id > cur.id)));
-    if (sameSeries) return sameSeries;
-    return pending.find(ep => ep.subId !== cur.subId) || null;
+    return sameSeries || pending[0] || null;
+  }
+
+  function normalizeText(t) {
+    return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  }
+
+  /** Todos os episódios de uma série (ouvidos ou não), do mais recente para o mais antigo, filtrados por texto. */
+  function seriesEpisodes(state, subId, query) {
+    const words = normalizeText(query).split(/\s+/).filter(Boolean);
+    return Object.values(state.episodes)
+      .filter(ep => ep.subId === subId && (!words.length || words.every(w => normalizeText(ep.title).includes(w))))
+      .sort(compareEpisodes('desc'));
   }
 
   /* ---------- leitura de feeds RSS / Atom ---------- */
@@ -471,7 +482,7 @@
     emptyState, normalizeState, loadState, saveState,
     addSubscription, mergeEpisodes, updateSubscriptionMeta, unsubscribe, setAutoplay,
     isListened, markListened, markAllListened, requeue,
-    queue, queueBySeries, listenedList, pendingCount, nextEpisode,
+    queue, queueBySeries, listenedList, pendingCount, nextEpisode, seriesEpisodes, normalizeText,
     parseFeed, parseDuration, parseDate, FeedError
   };
 });

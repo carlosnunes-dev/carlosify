@@ -39,10 +39,11 @@ Alguns feeds (por exemplo FeedBurner e feeds.tsf.pt) não permitem pedidos diret
 - **Regra dos 14 dias**: ao subscrever, os episódios publicados mais de 14 dias antes ficam como ouvidos; os restantes entram em «Por ouvir». O limite fica guardado na série, e as atualizações seguintes usam essa data.
 - **Por ouvir**: vistas «Por data» e «Por série», ordem invertível (guardada), botão ✓ por episódio, botão «Atualizar». Na vista por série: cancelar subscrição (com confirmação), marcar todos como ouvidos e reprodução automática por série.
 - **Já ouvidos**: episódios terminados, marcados ou classificados pela regra dos 14 dias, com «Voltar à fila».
-- **Subscrições**: capa, nome, número por ouvir e cancelar.
+- **Subscrições**: capa, nome, número por ouvir e cancelar. Ao tocar numa série abre a lista de todos os episódios (50 de cada vez, «Carregar mais»), com pesquisa por texto e «Não ouvido» para devolver um episódio à fila.
 - **Leitor**: reproduzir/pausa, barra de progresso, −15 s / +30 s, posição guardada, controlos no ecrã bloqueado (Media Session). No fim de um episódio marca-o como ouvido e começa o seguinte (igual nas duas vistas):
-  - o episódio seguinte da mesma série (o mais antigo por ouvir publicado depois do que terminou);
-  - se não houver, o episódio por ouvir mais antigo de todas as outras séries;
+  - o episódio da mesma série lançado a seguir ao que terminou;
+  - se não houver, o episódio por ouvir mais antigo de todas as séries;
+  - se a reprodução falhar, tenta de novo até 4 vezes (2, 5, 10 e 20 s), a partir da posição onde estava;
   - séries com a reprodução automática desligada nunca começam sozinhas.
 - **Capas**: do episódio (iTunes, RSS `<image>`, Media RSS `media:thumbnail`/`media:content`), senão da série, senão um ícone.
 
@@ -58,6 +59,8 @@ Alguns feeds (por exemplo FeedBurner e feeds.tsf.pt) não permitem pedidos diret
 - **Começar a tocar ao abrir** (em «Subscrições»): retoma o último episódio, ou o primeiro da fila, quando a app abre.
 - Link para automações: `…/carlosify/#tocar` abre a app e começa a tocar.
 - Uma página web não consegue saber que o telemóvel ligou ao carro. Para arrancar sozinho, cria uma automação no telemóvel que abra o link `#tocar` ao ligar ao Bluetooth do carro (Android: Rotinas/Modos, Tasker ou MacroDroid; iPhone: Atalhos > Automação > CarPlay ou Bluetooth). No Android, a app instalada no ecrã principal pelo Chrome pode começar a tocar sozinha; no iPhone, o Safari exige normalmente um toque em ▶.
+
+- **Bluetooth**: quando a reprodução é pausada pelo sistema (ex.: o Bluetooth do carro desliga, uma chamada), a app recua 30 s. Com «Retomar ao ligar ao carro» ligado e a app aberta, tenta retomar quando um dispositivo de áudio volta a ligar; o navegador pode exigir um toque.
 
 ## Testes
 

@@ -100,6 +100,7 @@ async function main() {
 
   // Regista os controlos de media que a app define (para simular os botões do carro)
   await context.addInitScript(() => {
+    window.__carlosifyRetryDelays = [300, 300, 300, 300];
     window.__ms = {};
     if (navigator.mediaSession) {
       const orig = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
@@ -242,21 +243,26 @@ async function main() {
   assert.equal(st.listened[Object.values(st.episodes).find(e => e.title === 'Alfa 15 dias').id].reason, 'finished');
   step('ao terminar marca como ouvido e passa ao episódio seguinte da mesma série (Alfa 15 → Alfa 13)');
 
+  // Por ouvir agora: Alfa 13 (a tocar), Alfa 5, Beta 3, Beta 2, Alfa 1
   await page.click('.ep:has-text("Alfa 1 dia") [data-action="play"]');
   await waitCurrent('Alfa 1 dia');
   await finish();
-  await waitCurrent('Beta 3 dias');
-  step('sem episódio seguinte na série, passa ao mais antigo das outras séries (Alfa 1 → Beta 3)');
+  await waitCurrent('Alfa 13 dias');
+  step('sem episódio seguinte na série, passa ao mais antigo de todas as séries (Alfa 1 → Alfa 13)');
 
   await page.click('[data-action="view"][data-value="series"]');
   await finish();
-  await waitCurrent('Beta 2 dias');
-  step('o mesmo na vista «Por série» (Beta 3 → Beta 2)');
+  await waitCurrent('Alfa 5 dias');
+  step('o mesmo na vista «Por série» (Alfa 13 → Alfa 5, o lançado a seguir)');
+
+  await finish();
+  await waitCurrent('Beta 3 dias');
+  step('fim da série: passa ao mais antigo das outras séries (Alfa 5 → Beta 3)');
 
   // Beta com reprodução automática desligada: não começa sozinha
   await page.locator('.group', { hasText: 'Beta' }).locator('[data-action="autoplay"]').click();
   assert.equal(await page.locator('.group', { hasText: 'Beta' }).locator('[data-action="autoplay"]').getAttribute('aria-checked'), 'false');
-  await page.evaluate(() => window.Carlosify.audio.pause());
+  await page.click('.mini [data-action="toggle"]');
   await go('ja-ouvidos');
   await page.click('.ep:has-text("Alfa 1 dia") [data-action="play"]');
   await waitCurrent('Alfa 1 dia');
@@ -265,7 +271,8 @@ async function main() {
   await page.waitForTimeout(800);
   assert.equal(await currentTitle(), 'Alfa 1 dia', 'fica no episódio terminado');
   assert.ok(await page.evaluate(() => window.Carlosify.audio.paused));
-  step('para quando o único episódio elegível é de uma série com reprodução automática desligada');
+  step('para quando só restam episódios de séries com reprodução automática desligada');
+  await page.click('.ep:has-text("Alfa 13 dias") [data-action="requeue"]');
   await go('por-ouvir');
 
   /* --- Posição guardada e retoma --- */
@@ -321,6 +328,54 @@ async function main() {
   assert.equal(await page.locator('.sub-card').count(), 2);
   await shot('08-subscricoes');
   step('secção «Subscrições» com contagem por ouvir');
+
+  /* --- Pausa do sistema (Bluetooth desligado): recua 30 s --- */
+  await go('por-ouvir');
+  await page.click('.ep:has-text("Alfa 13 dias") [data-action="play"]');
+  await waitCurrent('Alfa 13 dias');
+  await page.waitForFunction(() => isFinite(window.Carlosify.audio.duration));
+  await page.evaluate(() => { window.Carlosify.audio.currentTime = 35; });
+  await page.waitForFunction(() => window.Carlosify.audio.currentTime >= 35);
+  await page.evaluate(() => window.Carlosify.audio.pause()); // pausa que não vem da app
+  await page.waitForFunction(() => window.Carlosify.audio.paused);
+  assert.ok(Math.abs(await page.evaluate(() => window.Carlosify.audio.currentTime) - 5) < 1.5, 'recuou 30 s');
+  await page.click('.mini [data-action="toggle"]');
+  await page.waitForFunction(() => !window.Carlosify.audio.paused);
+  const before = await page.evaluate(() => window.Carlosify.audio.currentTime);
+  await page.click('.mini [data-action="toggle"]');
+  await page.waitForFunction(() => window.Carlosify.audio.paused);
+  assert.ok(await page.evaluate(() => window.Carlosify.audio.currentTime) >= before - 0.5, 'a pausa da app não recua');
+  step('pausa do sistema (ex.: Bluetooth desligado) recua 30 s; a pausa da app não');
+
+  /* --- Nova tentativa quando a reprodução falha --- */
+  let failOnce = true;
+  await context.route('**/silencio.wav?ep=a5*', route => {
+    if (failOnce) { failOnce = false; return route.abort('connectionreset'); }
+    return route.continue();
+  });
+  await go('ja-ouvidos');
+  await page.click('.ep:has-text("Alfa 5 dias") [data-action="play"]');
+  await page.waitForSelector('.toast:has-text("A tentar de novo")', { timeout: 8000 });
+  await waitCurrent('Alfa 5 dias');
+  await page.evaluate(() => window.__ms.pause());
+  step('quando a reprodução falha, tenta de novo e continua');
+
+  /* --- Página da série --- */
+  await go('subscricoes');
+  await page.click('.sub-card:has-text("Alfa") .sub-open');
+  await page.waitForSelector('#serie-q');
+  assert.equal(await page.locator('#serie-list .ep').count(), 5, 'todos os episódios, ouvidos ou não');
+  await page.fill('#serie-q', '30');
+  await page.waitForFunction(() => document.querySelectorAll('#serie-list .ep').length === 1);
+  await page.click('#serie-list [data-action="requeue"]');
+  st = await S();
+  assert.ok(!st.listened[Object.values(st.episodes).find(e => e.title === 'Alfa 30 dias').id], 'marcado como não ouvido');
+  assert.ok(await page.locator('#serie-list [data-action="mark"]').isVisible());
+  await page.fill('#serie-q', 'zzz');
+  await page.waitForSelector('#serie-list >> text=Sem resultados');
+  await shot('10-serie');
+  step('página da série: lista todos os episódios, pesquisa e marca como não ouvido');
+  await go('subscricoes');
 
   /* --- Cópia de segurança no servidor e em ficheiro --- */
   await page.waitForSelector('[data-form="backup"]');
