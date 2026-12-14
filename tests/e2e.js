@@ -73,6 +73,36 @@ async function main() {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'pt-PT' });
   const proxied = [];
   const syncStore = {};
+  /* Servidor de contas simulado (mesmo protocolo do api.php) */
+  const contas = {};
+  const apiLog = [];
+  function apiMock(b) {
+    apiLog.push(b.acao);
+    const auth = () => { const c = Object.values(contas).find(c => c.tokens.includes(b.token)); return c || null; };
+    switch (b.acao) {
+      case 'registar': {
+        if (contas[b.utilizador]) return [409, { erro: 'Esse nome de utilizador já existe.' }];
+        contas[b.utilizador] = { senha: b.senha, tokens: [], rev: 0, dados: null };
+      } // segue para entrar
+      case 'entrar': {
+        const c = contas[b.utilizador];
+        if (!c || c.senha !== b.senha) return [401, { erro: 'Utilizador ou senha errados.' }];
+        const t = b.utilizador + ':' + Math.random().toString(36).slice(2);
+        c.tokens.push(t);
+        return [200, { token: t, utilizador: b.utilizador }];
+      }
+      case 'sair': { const c = auth(); if (!c) return [401, {}]; c.tokens = c.tokens.filter(t => t !== b.token); return [200, { ok: true }]; }
+      case 'ler': { const c = auth(); if (!c) return [401, {}]; return [200, { rev: c.rev, dados: c.dados }]; }
+      case 'guardar': {
+        const c = auth(); if (!c) return [401, {}];
+        if (b.rev !== c.rev) return [409, { conflito: true, rev: c.rev, dados: c.dados }];
+        if (c.dados && Object.keys(c.dados.subs).length && !Object.keys(b.dados.subs).length && !b.permitirVazio) return [422, { erro: 'Recusado' }];
+        c.dados = b.dados; c.rev++;
+        return [200, { rev: c.rev }];
+      }
+    }
+    return [400, {}];
+  }
   // Rede simulada: o proxy local responde com os feeds de teste; os pedidos externos são bloqueados.
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url());
@@ -86,12 +116,16 @@ async function main() {
       if (FEEDS[target]) return route.fulfill({ contentType: 'application/xml', body: FEEDS[target] });
       return route.fulfill({ status: 404, body: 'nada' });
     }
+    if (url.pathname.endsWith('/api.php')) {
+      const r = apiMock(JSON.parse(route.request().postData() || '{}'));
+      return route.fulfill({ status: r[0], contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(r[1]) });
+    }
     if (url.pathname.endsWith('/sync.php')) {
       if (url.searchParams.get('ping')) return route.fulfill({ contentType: 'application/json', body: '{"sync":true}' });
       const code = url.searchParams.get('code');
       if (route.request().method() === 'POST') { syncStore[code] = route.request().postData(); return route.fulfill({ contentType: 'application/json', body: '{"ok":true}' }); }
-      if (!syncStore[code]) return route.fulfill({ status: 404, contentType: 'application/json', body: '{"erro":"Sem cópia"}' });
-      return route.fulfill({ contentType: 'application/json', body: syncStore[code] });
+      if (!syncStore[code]) return route.fulfill({ status: 404, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: '{"erro":"Sem cópia"}' });
+      return route.fulfill({ contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: syncStore[code] });
     }
     if (url.hostname === 'img.test') return route.fulfill({ contentType: 'image/png', body: PNG });
     if (url.hostname === '127.0.0.1') return route.continue();
@@ -101,6 +135,7 @@ async function main() {
   // Regista os controlos de media que a app define (para simular os botões do carro)
   await context.addInitScript(() => {
     window.__carlosifyRetryDelays = [300, 300, 300, 300];
+    window.__carlosifySyncDelays = [200, 500, 3000];
     window.__ms = {};
     if (navigator.mediaSession) {
       const orig = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
@@ -233,36 +268,38 @@ async function main() {
   };
   const currentTitle = () => page.evaluate(() => { const s = window.Carlosify.state; return s.current && s.episodes[s.current].title; });
   const waitCurrent = t => page.waitForFunction(t => { const s = window.Carlosify.state; return s.current && s.episodes[s.current].title === t && !window.Carlosify.audio.paused; }, t, { timeout: 8000 });
+  const waitLoadedPaused = t => page.waitForFunction(t => { const s = window.Carlosify.state, a = window.Carlosify.audio; return s.current && s.episodes[s.current].title === t && a.paused && a.getAttribute('src'); }, t, { timeout: 8000 });
 
   await page.click('.ep:has-text("Alfa 15 dias") [data-action="play"]');
   await waitCurrent('Alfa 15 dias');
   await shot('05-leitor');
   await finish();
-  await waitCurrent('Alfa 13 dias');
+  await waitLoadedPaused('Alfa 13 dias');
   st = await S();
   assert.equal(st.listened[Object.values(st.episodes).find(e => e.title === 'Alfa 15 dias').id].reason, 'finished');
-  step('ao terminar marca como ouvido e passa ao episódio seguinte da mesma série (Alfa 15 → Alfa 13)');
+  await page.waitForTimeout(500);
+  assert.ok(await page.evaluate(() => window.Carlosify.audio.paused), 'o episódio seguinte fica em pausa');
+  step('ao terminar marca como ouvido e carrega o episódio seguinte da mesma série em pausa (Alfa 15 → Alfa 13)');
 
   // Por ouvir agora: Alfa 13 (a tocar), Alfa 5, Beta 3, Beta 2, Alfa 1
   await page.click('.ep:has-text("Alfa 1 dia") [data-action="play"]');
   await waitCurrent('Alfa 1 dia');
   await finish();
-  await waitCurrent('Alfa 13 dias');
+  await waitLoadedPaused('Alfa 13 dias');
   step('sem episódio seguinte na série, passa ao mais antigo de todas as séries (Alfa 1 → Alfa 13)');
 
   await page.click('[data-action="view"][data-value="series"]');
   await finish();
-  await waitCurrent('Alfa 5 dias');
+  await waitLoadedPaused('Alfa 5 dias');
   step('o mesmo na vista «Por série» (Alfa 13 → Alfa 5, o lançado a seguir)');
 
   await finish();
-  await waitCurrent('Beta 3 dias');
+  await waitLoadedPaused('Beta 3 dias');
   step('fim da série: passa ao mais antigo das outras séries (Alfa 5 → Beta 3)');
 
   // Beta com reprodução automática desligada: não começa sozinha
   await page.locator('.group', { hasText: 'Beta' }).locator('[data-action="autoplay"]').click();
   assert.equal(await page.locator('.group', { hasText: 'Beta' }).locator('[data-action="autoplay"]').getAttribute('aria-checked'), 'false');
-  await page.click('.mini [data-action="toggle"]');
   await go('ja-ouvidos');
   await page.click('.ep:has-text("Alfa 1 dia") [data-action="play"]');
   await waitCurrent('Alfa 1 dia');
@@ -377,17 +414,40 @@ async function main() {
   step('página da série: lista todos os episódios, pesquisa e marca como não ouvido');
   await go('subscricoes');
 
-  /* --- Cópia de segurança no servidor e em ficheiro --- */
-  await page.waitForSelector('[data-form="backup"]');
-  await page.fill('#sync-code', 'codigo-teste');
-  await page.click('[data-form="backup"] button');
-  await page.waitForFunction(() => document.querySelector('#backup-status'));
-  await page.waitForFunction(() => true);
-  for (let i = 0; i < 40 && !syncStore['codigo-teste']; i++) await page.waitForTimeout(100);
-  assert.equal(Object.keys(JSON.parse(syncStore['codigo-teste']).subs).length, 2, 'cópia guardada no servidor');
-  step('cópia de segurança ativada com código pessoal');
+  /* --- Conta: dados guardados no servidor --- */
+  const clearBrowser = async () => {
+    await page.goto(BASE + 'manifest.webmanifest').catch(() => {});
+    await page.evaluate(() => { localStorage.clear(); });
+    await page.goto(BASE + '#por-ouvir');
+    await page.waitForFunction(() => window.Carlosify && Object.keys(window.Carlosify.state.subs).length === 0);
+  };
+  const nSubs = async () => Object.keys((await S()).subs).length;
+  syncStore['codigo-antigo'] = JSON.stringify({ subs: {}, episodes: {}, savedAt: 1 });
+
+  await page.waitForSelector('[data-form="login"]');
+  await shot('11-conta');
+  await page.fill('#login-user', 'carlos');
+  await page.fill('#login-pass', 'segredo1');
+  await page.click('[data-form="login"] [data-mode="registar"]');
+  await page.waitForSelector('[data-action="logout"]');
+  for (let i = 0; i < 50 && !(contas.carlos.dados && Object.keys(contas.carlos.dados.subs).length === 2); i++) await page.waitForTimeout(100);
+  assert.equal(Object.keys(contas.carlos.dados.subs).length, 2, 'subscrições guardadas na conta');
+  const listenedOnServer = Object.keys(contas.carlos.dados.listened).length;
+  assert.ok(listenedOnServer > 0, 'episódios ouvidos guardados na conta');
+  step('criar conta: as subscrições e os ouvidos deste dispositivo vão para o servidor');
+
+  // Alteração depois de entrar: vai para o servidor
+  const revBefore = contas.carlos.rev;
+  await go('por-ouvir');
+  await page.click('[data-action="view"][data-value="date"]').catch(() => {});
+  const firstTitle = (await titlesIn('#view'))[0];
+  await page.click(`.ep:has-text("${firstTitle}") [data-action="mark"]`);
+  for (let i = 0; i < 80 && contas.carlos.rev === revBefore; i++) await page.waitForTimeout(100);
+  assert.ok(Object.keys(contas.carlos.dados.listened).length > listenedOnServer, 'marcação enviada para o servidor');
+  step('marcar como ouvido é guardado no servidor');
 
   const dl = page.waitForEvent('download');
+  await go('subscricoes');
   await page.click('[data-action="export"]');
   const download = await dl;
   const exported = path.join(fixtures, 'copia.json');
@@ -395,30 +455,59 @@ async function main() {
   assert.equal(Object.keys(JSON.parse(fs.readFileSync(exported, 'utf8')).subs).length, 2);
   step('exportar para ficheiro');
 
-  // Perda de dados: o navegador apaga tudo
-  await page.goto(BASE + 'manifest.webmanifest').catch(() => {});
-  await page.evaluate(() => { localStorage.clear(); });
-  await page.goto(BASE + '#por-ouvir');
-  await page.waitForFunction(() => window.Carlosify && Object.keys(window.Carlosify.state.subs).length === 0);
+  // O navegador apaga tudo: entrar de novo recupera as subscrições
+  await clearBrowser();
   await go('subscricoes');
-  await page.waitForSelector('[data-form="backup"]');
-  await page.fill('#sync-code', 'codigo-teste');
-  await Promise.all([page.waitForNavigation(), page.click('[data-form="backup"] button')]);
-  await page.waitForFunction(() => window.Carlosify && Object.keys(window.Carlosify.state.subs).length === 2);
-  assert.equal((await S()).prefs.syncCode, 'codigo-teste');
-  step('depois de perder os dados, o mesmo código restaura as subscrições');
+  await page.fill('#login-user', 'carlos');
+  await page.fill('#login-pass', 'errada');
+  await page.click('[data-form="login"] [data-mode="entrar"]');
+  await page.waitForSelector('.toast:has-text("errados")');
+  await page.fill('#login-pass', 'segredo1');
+  await page.click('[data-form="login"] [data-mode="entrar"]');
+  await page.waitForSelector('[data-action="logout"]');
+  assert.equal(await nSubs(), 2);
+  assert.equal(Object.keys((await S()).listened).length, Object.keys(contas.carlos.dados.listened).length);
+  step('depois de o navegador apagar os dados, entrar recupera subscrições e episódios ouvidos');
 
-  // Importar de ficheiro
-  await page.goto(BASE + 'manifest.webmanifest').catch(() => {});
-  await page.evaluate(() => { localStorage.clear(); });
-  await page.goto(BASE + '#por-ouvir');
-  await page.waitForFunction(() => window.Carlosify && Object.keys(window.Carlosify.state.subs).length === 0);
+  // Um estado vazio nunca apaga a conta
+  const before2 = Object.keys(contas.carlos.dados.subs).length;
+  await page.evaluate(() => { const s = window.Carlosify.state; s.subs = {}; });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.waitForTimeout(600);
+  assert.equal(Object.keys(contas.carlos.dados.subs).length, before2, 'o servidor não ficou vazio');
+  await page.reload();
+  await page.waitForFunction(() => window.Carlosify && Object.keys(window.Carlosify.state.subs).length === 2, null, { timeout: 8000 });
+  step('uma lista vazia por engano não apaga as subscrições da conta');
+
+  // Sair: o dispositivo fica vazio, a conta mantém tudo
   await go('subscricoes');
+  await page.click('[data-action="logout"]');
+  await page.click('.modal [data-m="ok"]');
+  await page.waitForSelector('[data-form="login"]');
+  assert.equal(await nSubs(), 0);
+  assert.equal(Object.keys(contas.carlos.dados.subs).length, 2);
+  step('sair da conta');
+
+  // Importar de ficheiro (junta) e recuperar com código antigo
   await page.setInputFiles('#import-file', exported);
   await page.waitForSelector('.modal');
-  await Promise.all([page.waitForNavigation(), page.click('.modal [data-m="ok"]')]);
-  await page.waitForFunction(() => window.Carlosify && Object.keys(window.Carlosify.state.subs).length === 2);
+  await page.click('.modal [data-m="ok"]');
+  await page.waitForFunction(() => Object.keys(window.Carlosify.state.subs).length === 2);
   step('importar de ficheiro');
+  syncStore['codigo-antigo'] = fs.readFileSync(exported, 'utf8');
+  await clearBrowser();
+  await go('subscricoes');
+  await page.fill('#legacy-code', 'codigo-antigo');
+  await page.click('[data-form="legacy"] button');
+  await page.waitForFunction(() => Object.keys(window.Carlosify.state.subs).length === 2);
+  step('recuperar uma cópia antiga com o código pessoal');
+
+  // Entrar com os dados locais: junta sem duplicar
+  await page.fill('#login-user', 'carlos');
+  await page.fill('#login-pass', 'segredo1');
+  await page.click('[data-form="login"] [data-mode="entrar"]');
+  await page.waitForSelector('[data-action="logout"]');
+  assert.equal(await nSubs(), 2);
   await go('subscricoes');
 
   /* --- Comandos do carro (Media Session) --- */

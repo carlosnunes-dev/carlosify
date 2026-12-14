@@ -170,3 +170,47 @@ test('guardar e carregar estado', () => {
   assert.equal(Object.keys(back.episodes).length, 5);
   assert.deepEqual(C.loadState({ getItem: () => '{corrupto' }).subs, {});
 });
+
+test('junção de dados: subscrições e ouvidos de dois dispositivos somam-se', () => {
+  const a = C.emptyState(), b = C.emptyState();
+  C.addSubscription(a, feed('A', [1, 2]), 'https://a/feed', NOW);
+  C.addSubscription(b, feed('B', [1]), 'https://b/feed', NOW);
+  const epA = C.queue(a)[0].id;
+  C.markListened(a, epA, 'finished', NOW + 10);
+  a.savedAt = NOW + 10; b.savedAt = NOW + 5;
+  const m = C.mergeStates(a, b, NOW + 20);
+  assert.equal(Object.keys(m.subs).length, 2);
+  assert.ok(m.listened[epA]);
+  assert.equal(m.savedAt, NOW + 10);
+});
+
+test('junção de dados: um estado vazio nunca apaga as subscrições', () => {
+  const a = C.emptyState();
+  C.addSubscription(a, feed('A', [1]), 'https://a/feed', NOW);
+  a.savedAt = NOW;
+  const vazio = C.emptyState(); vazio.savedAt = NOW + 1000;
+  assert.equal(Object.keys(C.mergeStates(vazio, a, NOW).subs).length, 1);
+});
+
+test('junção de dados: remover e voltar à fila propagam-se, voltar a subscrever também', () => {
+  const a = C.emptyState();
+  C.addSubscription(a, feed('A', [1, 2]), 'https://a/feed', NOW);
+  C.addSubscription(a, feed('B', [1]), 'https://b/feed', NOW);
+  const ep = C.queue(a, { order: 'asc' })[0].id;
+  C.markListened(a, ep, 'manual', NOW + 1);
+  a.savedAt = NOW + 1;
+  const b = JSON.parse(JSON.stringify(a));
+  const subB = Object.values(b.subs).find(s => s.title === 'B').id;
+  C.unsubscribe(b, subB, NOW + 50);
+  C.requeue(b, ep);
+  b.savedAt = NOW + 60;
+  const m = C.mergeStates(a, b, NOW + 100);
+  assert.equal(Object.keys(m.subs).length, 1);
+  assert.ok(!m.listened[ep], 'voltou à fila');
+  // voltar a subscrever depois da remoção
+  const c = JSON.parse(JSON.stringify(m));
+  C.addSubscription(c, feed('B', [1]), 'https://b/feed', NOW + 200);
+  c.savedAt = NOW + 200;
+  const m2 = C.mergeStates(a, c, NOW + 300);
+  assert.equal(Object.keys(m2.subs).length, 2);
+});

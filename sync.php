@@ -6,6 +6,11 @@
 // Os dados ficam em ./dados/<hash do código>.json; ./dados/.htaccess impede o acesso direto.
 header('Cache-Control: no-store');
 header('Content-Type: application/json; charset=utf-8');
+$origem = $_SERVER['HTTP_ORIGIN'] ?? '';
+if (in_array($origem, ['https://carlosnunes-dev.github.io', 'https://apensarem.net', 'https://www.apensarem.net'], true)) {
+    header('Access-Control-Allow-Origin: ' . $origem);
+    header('Vary: Origin');
+}
 
 function fail($status, $msg) { http_response_code($status); echo json_encode(['erro' => $msg]); exit; }
 

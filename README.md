@@ -47,9 +47,16 @@ Alguns feeds (por exemplo FeedBurner e feeds.tsf.pt) não permitem pedidos diret
   - séries com a reprodução automática desligada nunca começam sozinhas.
 - **Capas**: do episódio (iTunes, RSS `<image>`, Media RSS `media:thumbnail`/`media:content`), senão da série, senão um ícone.
 
-## Cópia de segurança
+## Conta e dados no servidor
 
-- Os dados vivem no navegador. Para não os perder, em «Subscrições» escolhe um **código pessoal**: a app guarda uma cópia no servidor (`sync.php`, só no VPS) depois de cada alteração. Noutro dispositivo, ou depois de perder os dados, escreve o mesmo código para recuperar tudo. Ao abrir, a app usa a cópia mais recente.
+- Em «Subscrições», **Entrar ou criar conta** (utilizador e senha). As subscrições, os episódios ouvidos e a posição de cada episódio ficam guardados no servidor (`api.php`), por utilizador. Entrar noutro dispositivo, ou depois de o navegador apagar os dados, traz tudo de volta.
+- Funciona também a partir do GitHub Pages: a app fala com `https://apensarem.net/carlosify/api.php` (CORS só para os endereços da app).
+- Vários dispositivos: os dados juntam-se sem perder nada (subscrições, ouvidos e remoções com data). O servidor recusa trocar uma lista com subscrições por uma vazia, e guarda uma cópia por hora em `dados/contas/<conta>/historico/` (últimas 400).
+- Senhas guardadas com `password_hash`; 10 tentativas falhadas por IP bloqueiam 15 minutos.
+
+## Cópia de segurança (antiga)
+
+- Antes das contas, havia um **código pessoal** (`sync.php`). Ainda é possível recuperar uma cópia antiga em «Subscrições › Recuperar uma cópia antiga»; ao entrar na conta, uma cópia antiga ligada a este dispositivo é juntada automaticamente. Funcionamento antigo: em «Subscrições» escolhia-se um código pessoal: a app guarda uma cópia no servidor (`sync.php`, só no VPS) depois de cada alteração. Noutro dispositivo, ou depois de perder os dados, escreve o mesmo código para recuperar tudo. Ao abrir, a app usa a cópia mais recente.
 - As cópias ficam em `carlosify/dados/` no servidor (acesso direto bloqueado por `.htaccess`), com a cópia anterior em `.anterior`.
 - **Exportar/Importar** guarda ou lê os dados num ficheiro `.json` (funciona em qualquer alojamento).
 
@@ -80,6 +87,7 @@ node tests/e2e.js                  # ponta a ponta no Chromium, com a rede simul
 | `app.js` | interface, rede com alternativas e leitor |
 | `server.js` | servidor local com proxy, sem dependências |
 | `proxy.php` | proxy para alojamentos com PHP |
-| `sync.php` | cópia de segurança dos dados no servidor (PHP) |
+| `api.php` | contas de utilizador e dados de cada um no servidor (PHP) |
+| `sync.php` | cópia de segurança antiga por código pessoal (só leitura de cópias antigas) |
 | `manifest.webmanifest`, `icons/` | ícone e dados para adicionar ao ecrã principal |
 | `tests/` | testes |
