@@ -188,6 +188,9 @@ a.btn.primary { color: var(--accent-ink); }
 
 /* ---------- descobrir ---------- */
 .search { display: flex; gap: 8px; }
+.login { display: grid; gap: 8px; max-width: 420px; }
+.login .field { width: 100%; }
+.account { border: 1px solid var(--accent-soft); }
 .field {
   flex: 1; min-width: 0; height: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface);
   padding: 0 14px; font-size: 16px;

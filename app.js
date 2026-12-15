@@ -23,9 +23,9 @@
   let storageWarned = false;
   /* save(): guarda uma alteração (e agenda a cópia de segurança).
    * save(true, true): só garante que o que está em memória fica escrito, sem contar como alteração. */
-  function save(now, flushOnly) {
+  function save(now, flushOnly, lazy) {
     clearTimeout(saveTimer);
-    if (!flushOnly) { state.savedAt = Date.now(); scheduleBackup(); }
+    if (!flushOnly) { state.savedAt = Date.now(); scheduleBackup(lazy); }
     const run = () => {
       try { C.saveState(storage, state); }
       catch (e) {
@@ -237,144 +237,212 @@
   }
 
   /* =========================================================
-   * Cópia de segurança no servidor (sync.php) e em ficheiro
+   * Conta: os dados de cada utilizador ficam guardados no servidor (api.php)
    * ========================================================= */
-  const backup = { available: null, busy: false, lastAt: 0, error: '', dirty: false };
-  let backupTimer = null;
+  const ACCOUNT_KEY = 'carlosify:conta';
+  const API_URL = window.__carlosifyApi
+    || (/(^|\.)apensarem\.net$/.test(location.hostname) ? 'api.php' : 'https://apensarem.net/carlosify/api.php');
+  const LEGACY_SYNC_URL = /(^|\.)apensarem\.net$/.test(location.hostname) ? 'sync.php' : 'https://apensarem.net/carlosify/sync.php';
+  // a posição de reprodução só segue de 5 em 5 min (e ao sair); as outras alterações seguem logo
+  const [PUSH_DELAY, PUSH_MIN_GAP, PUSH_LAZY] = window.__carlosifySyncDelays || [3000, 20000, 5 * 60000];
 
-  function syncAvailable() {
-    if (!backup.available) {
-      backup.available = /^https?:$/.test(location.protocol)
-        ? timedFetch('sync.php?ping=1', 3000).then(r => r.ok ? r.json() : null).then(j => !!(j && j.sync)).catch(() => false)
-        : Promise.resolve(false);
-    }
-    return backup.available;
+  let account = (function () {
+    try { const a = JSON.parse(storage.getItem(ACCOUNT_KEY) || 'null'); return a && a.user ? a : null; } catch (e) { return null; }
+  })();
+  // account = { user, token (null quando a sessão terminou), rev (versão do servidor em que estes dados se baseiam) }
+  const sync = { busy: false, dirty: false, timer: null, lastPush: 0, lastAt: 0, error: '', again: false };
+
+  function saveAccount() {
+    try { if (account) storage.setItem(ACCOUNT_KEY, JSON.stringify(account)); else storage.removeItem(ACCOUNT_KEY); } catch (e) {}
   }
-  function syncUrl(code) { return 'sync.php?code=' + encodeURIComponent(code); }
+  function loggedIn() { return !!(account && account.token); }
 
-  function scheduleBackup() {
-    if (!state.prefs.syncCode) return;
-    backup.dirty = true;
-    clearTimeout(backupTimer);
-    backupTimer = setTimeout(uploadBackup, 8000);
+  async function api(body, opts) {
+    const res = await timedFetch(API_URL, (opts && opts.timeout) || 20000, {
+      method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify(body), credentials: 'omit', keepalive: !!(opts && opts.keepalive)
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) {}
+    return { status: res.status, data: data || {} };
   }
 
-  async function uploadBackup() {
-    const code = state.prefs.syncCode;
-    if (!code || backup.busy || !(await syncAvailable())) return;
-    backup.busy = true; backup.dirty = false;
+  function sessionExpired() {
+    if (!account) return;
+    account.token = null; saveAccount();
+    sync.error = 'A sessão terminou. Entra de novo para continuar a guardar no servidor.';
+    toast(sync.error);
+    if (currentRoute() === 'subscricoes') render();
+  }
+
+  function scheduleBackup(lazy) {
+    if (!loggedIn()) return;
+    sync.dirty = true;
+    const wait = Math.max(lazy ? PUSH_LAZY : PUSH_DELAY, PUSH_MIN_GAP - (Date.now() - sync.lastPush));
+    const due = Date.now() + wait;
+    if (sync.timer && sync.due <= due) return;
+    clearTimeout(sync.timer);
+    sync.due = due;
+    sync.timer = setTimeout(() => { sync.timer = null; pushNow(); }, wait);
+  }
+
+  /* Junta os dados do servidor com os deste dispositivo (sem perder nada) */
+  function applyMerged(remoteData) {
+    const before = JSON.stringify(state);
+    const merged = C.mergeStates(state, remoteData || C.emptyState());
+    if (!audio.paused && state.current) { merged.current = state.current; if (state.progress[state.current] != null) merged.progress[state.current] = state.progress[state.current]; }
+    delete merged.prefs.syncCode;
+    if (JSON.stringify(merged) === before) return false;
+    const curBefore = state.current;
+    state = merged;
+    try { C.saveState(storage, state); } catch (e) {}
+    if (state.current !== curBefore && audio.paused) restorePlayer();
+    if (!document.activeElement || !document.activeElement.matches('input')) { render(); renderPlayer(); }
+    return true;
+  }
+
+  async function pushNow(opts) {
+    opts = opts || {};
+    if (!loggedIn()) return;
+    if (sync.busy) { sync.again = true; return; }
+    clearTimeout(sync.timer); sync.timer = null;
+    sync.busy = true; sync.dirty = false; sync.lastPush = Date.now();
+    updateBackupStatus();
     try {
-      const res = await fetch(syncUrl(code), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state), credentials: 'omit' });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      backup.lastAt = Date.now(); backup.error = '';
+      for (let attempt = 0; attempt < 4; attempt++) {
+        // só deixa ficar sem subscrições se o utilizador cancelou a última desde a última gravação
+        const lastRemoval = Math.max(0, ...Object.values(state.removed.subs));
+        const allowEmpty = Object.keys(state.subs).length === 0 && lastRemoval > (account.syncedAt || 0);
+        const r = await api({ acao: 'guardar', token: account.token, rev: account.rev || 0, dados: state, permitirVazio: allowEmpty }, { keepalive: opts.keepalive && JSON.stringify(state).length < 60000 });
+        if (r.status === 200) { account.rev = r.data.rev; account.syncedAt = sync.lastPush; saveAccount(); sync.lastAt = Date.now(); sync.error = ''; break; }
+        if (r.status === 401) { sessionExpired(); break; }
+        if (r.status === 409) { account.rev = r.data.rev; saveAccount(); applyMerged(r.data.dados); continue; }
+        if (r.status === 422) { // o servidor recusou apagar tudo: junta com o que lá está
+          const cur = await api({ acao: 'ler', token: account.token });
+          if (cur.status !== 200) throw new Error('HTTP ' + cur.status);
+          account.rev = cur.data.rev; saveAccount(); applyMerged(cur.data.dados); continue;
+        }
+        throw new Error('HTTP ' + r.status);
+      }
     } catch (e) {
-      backup.dirty = true;
-      backup.error = 'A última cópia falhou (sem ligação ao servidor). Tento de novo na próxima alteração.';
+      sync.dirty = true;
+      sync.error = 'Sem ligação ao servidor: as alterações ficam neste dispositivo e são enviadas mais tarde.';
     } finally {
-      backup.busy = false;
+      sync.busy = false;
       updateBackupStatus();
+      if (sync.again) { sync.again = false; scheduleBackup(); }
     }
   }
 
   /* Ao sair da app, envia o que ficou por enviar */
   function flushBackup() {
-    const code = state.prefs.syncCode;
-    if (!code || !backup.dirty) return;
-    clearTimeout(backupTimer);
-    const body = JSON.stringify(state);
-    try {
-      if (body.length < 60000 && navigator.sendBeacon) {
-        if (navigator.sendBeacon(syncUrl(code), new Blob([body], { type: 'application/json' }))) { backup.dirty = false; return; }
-      }
-    } catch (e) {}
-    uploadBackup();
+    if (!loggedIn() || !sync.dirty) return;
+    pushNow({ keepalive: true });
   }
 
-  async function fetchBackup(code) {
-    const res = await timedFetch(syncUrl(code), 15000);
+  /* Ao abrir (e ao voltar à app): traz o que outros dispositivos guardaram */
+  async function pullNow() {
+    if (!loggedIn() || sync.busy) return;
+    try {
+      const r = await api({ acao: 'ler', token: account.token }, { timeout: 15000 });
+      if (r.status === 401) { sessionExpired(); return; }
+      if (r.status !== 200) throw new Error('HTTP ' + r.status);
+      const remote = r.data.dados ? C.normalizeState(r.data.dados) : null;
+      if (r.data.rev !== account.rev) {
+        account.rev = r.data.rev; saveAccount();
+        applyMerged(remote);
+      }
+      if (!remote || !C.sameContent(C.mergeStates(remote, C.emptyState()), C.mergeStates(state, C.emptyState())) || sync.dirty) pushNow();
+      else { sync.lastAt = Date.now(); sync.error = ''; updateBackupStatus(); }
+    } catch (e) {
+      sync.error = 'Sem ligação ao servidor: as alterações ficam neste dispositivo e são enviadas mais tarde.';
+      updateBackupStatus();
+    }
+  }
+
+  /* Cópia antiga (código pessoal, sync.php) */
+  async function fetchLegacy(code) {
+    const res = await timedFetch(LEGACY_SYNC_URL + '?code=' + encodeURIComponent(code), 15000);
     if (res.status === 404) return null;
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return C.normalizeState(await res.json());
   }
 
-  /* Substitui os dados deste dispositivo e recarrega a app */
-  function adoptState(newState, opts) {
-    opts = opts || {};
-    const code = opts.keepCode ? state.prefs.syncCode : newState.prefs.syncCode;
-    userPause();
-    state = newState;
-    if (code) state.prefs.syncCode = code;
-    if (opts.touch) state.savedAt = Date.now();
-    try { C.saveState(storage, state); } catch (e) { toast('Não foi possível guardar no navegador.'); return; }
-    if (opts.touch && state.prefs.syncCode) { backup.dirty = true; flushBackupNow(); }
-    else location.reload();
-  }
-  async function flushBackupNow() { await uploadBackup(); location.reload(); }
-
-  function backupSummary(st) {
-    const n = Object.keys(st.subs).length;
-    const when = st.savedAt ? new Date(st.savedAt).toLocaleString('pt-PT', { dateStyle: 'short', timeStyle: 'short' }) : 'data desconhecida';
-    return plural(n, 'série', 'séries') + ', guardada a ' + when;
-  }
-
-  async function activateBackup(code) {
-    code = (code || '').trim();
-    if (code.length < 6) { toast('O código precisa de pelo menos 6 caracteres.'); return; }
-    if (!(await syncAvailable())) { toast('A cópia no servidor só funciona em apensarem.net/carlosify.'); return; }
-    let remote;
-    try { remote = await fetchBackup(code); } catch (e) { toast('Sem ligação ao servidor. Tenta de novo.'); return; }
-    const localHas = Object.keys(state.subs).length > 0;
-    if (remote && Object.keys(remote.subs).length) {
-      if (!localHas) { remote.prefs.syncCode = code; adoptState(remote); return; }
-      modal({
-        title: 'Restaurar a cópia do servidor?',
-        text: 'Já existe uma cópia com este código (' + backupSummary(remote) + '). Restaurar substitui as subscrições deste dispositivo.',
-        confirm: 'Restaurar', cancel: 'Cancelar',
-        onConfirm: () => { remote.prefs.syncCode = code; adoptState(remote); }
-      });
-      return;
+  async function login(user, pass, register) {
+    user = (user || '').trim();
+    if (!user || !pass) { toast('Escreve o nome de utilizador e a senha.'); return; }
+    sync.loginBusy = true; sync.lastUser = user;
+    document.querySelectorAll('[data-form="login"] button').forEach(b => { b.disabled = true; });
+    try {
+      const r = await api({ acao: register ? 'registar' : 'entrar', utilizador: user, senha: pass });
+      if (r.status !== 200) { toast(r.data.erro || 'Não foi possível entrar (erro ' + r.status + ').'); return; }
+      const name = r.data.utilizador;
+      const prevUser = account && account.user;
+      account = { user: name, token: r.data.token, rev: -1 };
+      const d = await api({ acao: 'ler', token: account.token });
+      if (d.status !== 200) { toast('Entraste, mas não foi possível ler os dados. Tenta de novo.'); account.rev = 0; saveAccount(); return; }
+      // Os dados deste dispositivo eram de outra pessoa: começa só com os da conta
+      if (prevUser && prevUser !== name) { userPause(); state = C.emptyState(); }
+      // Junta a cópia antiga com código pessoal, se existir
+      const legacy = state.prefs.syncCode;
+      if (legacy) { try { const old = await fetchLegacy(legacy); if (old) state = C.mergeStates(state, old); } catch (e) {} }
+      account.rev = d.data.rev; saveAccount();
+      const remote = d.data.dados ? C.normalizeState(d.data.dados) : null;
+      const localCount = Object.keys(state.subs).length;
+      applyMerged(remote);
+      state.savedAt = Date.now();
+      save(true);
+      await pushNow();
+      render(); renderPlayer();
+      const n = Object.keys(state.subs).length;
+      toast((register ? 'Conta criada. ' : 'Olá, ' + name + '. ') + plural(n, 'subscrição guardada', 'subscrições guardadas') + ' na tua conta.'
+        + (localCount && remote && Object.keys(remote.subs).length ? ' Juntei as deste dispositivo.' : ''));
+    } catch (e) {
+      toast('Sem ligação ao servidor. Tenta de novo.');
+    } finally {
+      sync.loginBusy = false;
+      if (loggedIn()) { if (currentRoute() === 'subscricoes') render(); }
+      else document.querySelectorAll('[data-form="login"] button').forEach(b => { b.disabled = false; });
     }
-    state.prefs.syncCode = code;
-    save(true);
-    render();
-    await uploadBackup();
-    toast(backup.error ? backup.error : 'Cópia de segurança ativada.');
   }
 
-  async function restoreBackup() {
-    const code = state.prefs.syncCode;
-    if (!code) return;
-    let remote;
-    try { remote = await fetchBackup(code); } catch (e) { toast('Sem ligação ao servidor. Tenta de novo.'); return; }
-    if (!remote) { toast('Ainda não há cópia com este código.'); return; }
+  function logout() {
     modal({
-      title: 'Restaurar a cópia do servidor?',
-      text: 'Cópia: ' + backupSummary(remote) + '. Substitui os dados deste dispositivo.',
-      confirm: 'Restaurar', cancel: 'Cancelar',
-      onConfirm: () => adoptState(remote, { keepCode: true })
+      title: 'Sair da conta?',
+      text: 'As tuas subscrições e episódios ouvidos ficam guardados na conta. Este dispositivo fica sem dados até voltares a entrar.',
+      confirm: 'Sair', cancel: 'Cancelar',
+      onConfirm: async () => {
+        if (sync.dirty || sync.timer) await pushNow();
+        try { await api({ acao: 'sair', token: account.token }, { timeout: 8000 }); } catch (e) {}
+        stopPlayer();
+        account = null; saveAccount();
+        state = C.emptyState();
+        save(true, true);
+        render(); renderPlayer();
+        toast('Saíste da conta.');
+      }
     });
   }
 
-  /* Ao abrir: se outro dispositivo guardou algo mais recente, usa essa versão */
-  async function syncOnOpen() {
-    const code = state.prefs.syncCode;
-    if (!code || !(await syncAvailable())) return;
-    try {
-      const remote = await fetchBackup(code);
-      if (remote && remote.savedAt > (state.savedAt || 0) + 1000) {
-        if (!audio.paused) return;
-        remote.prefs.syncCode = code;
-        state = remote;
-        C.saveState(storage, state);
-        if (state.current && !state.episodes[state.current]) state.current = null;
-        restorePlayer(); render(); renderPlayer();
-        toast('Dados atualizados com a cópia mais recente.');
-      } else if (!remote || remote.savedAt < (state.savedAt || 0) - 1000) {
-        backup.dirty = true; uploadBackup();
-      } else {
-        backup.lastAt = remote.savedAt;
-      }
-    } catch (e) { /* sem ligação: fica para a próxima */ }
+  async function recoverLegacy(code) {
+    code = (code || '').trim();
+    if (code.length < 6) { toast('O código tem pelo menos 6 caracteres.'); return; }
+    let old;
+    try { old = await fetchLegacy(code); } catch (e) { toast('Sem ligação ao servidor. Tenta de novo.'); return; }
+    if (!old) { toast('Não há nenhuma cópia com esse código.'); return; }
+    mergeIn(old, 'cópia antiga');
+  }
+
+  /* Junta uma cópia (ficheiro ou código antigo) aos dados atuais, sem apagar nada */
+  function mergeIn(data, label) {
+    const before = Object.keys(state.subs).length;
+    state = C.mergeStates(state, data);
+    delete state.prefs.syncCode;
+    save(true);
+    if (state.current && audio.paused) restorePlayer();
+    render(); renderPlayer();
+    const added = Object.keys(state.subs).length - before;
+    toast('Juntei a ' + label + ': ' + plural(added, 'subscrição nova', 'subscrições novas') + '.');
   }
 
   function exportFile() {
@@ -387,6 +455,12 @@
     toast('Ficheiro de cópia criado.');
   }
 
+  function backupSummary(st) {
+    const n = Object.keys(st.subs).length;
+    const when = st.savedAt ? new Date(st.savedAt).toLocaleString('pt-PT', { dateStyle: 'short', timeStyle: 'short' }) : 'data desconhecida';
+    return plural(n, 'série', 'séries') + ', guardada a ' + when;
+  }
+
   function importFile(file) {
     const reader = new FileReader();
     reader.onload = () => {
@@ -395,9 +469,9 @@
       if (!data) { toast('Este ficheiro não é uma cópia do Carlosify.'); return; }
       modal({
         title: 'Importar esta cópia?',
-        text: 'Cópia: ' + backupSummary(data) + '. Substitui os dados deste dispositivo.',
+        text: 'Cópia: ' + backupSummary(data) + '. As subscrições e episódios ouvidos do ficheiro juntam-se aos que já tens.',
         confirm: 'Importar', cancel: 'Cancelar',
-        onConfirm: () => adoptState(data, { keepCode: true, touch: true })
+        onConfirm: () => mergeIn(data, 'cópia do ficheiro')
       });
     };
     reader.onerror = () => toast('Não foi possível ler o ficheiro.');
@@ -405,42 +479,57 @@
   }
 
   function backupStatusText() {
-    if (backup.busy) return 'A guardar a cópia…';
-    if (backup.error) return backup.error;
-    if (backup.lastAt) return 'Última cópia: ' + new Date(backup.lastAt).toLocaleString('pt-PT', { dateStyle: 'short', timeStyle: 'short' });
-    return 'A cópia é atualizada sozinha depois de cada alteração.';
+    if (sync.busy) return 'A guardar…';
+    if (sync.error) return sync.error;
+    if (sync.lastAt) return 'Guardado no servidor às ' + new Date(sync.lastAt).toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' }) + '.';
+    return 'Cada alteração é guardada no servidor.';
   }
   function updateBackupStatus() {
     const el = document.getElementById('backup-status');
     if (el) el.textContent = backupStatusText();
   }
 
-  function backupHtml() {
-    const code = state.prefs.syncCode;
-    const server = backup.serverOk;
-    let serverPart = '';
-    if (server && code) {
-      serverPart = `<div class="setting-name">Cópia de segurança no servidor: ativa</div>
-        <div class="setting-hint">Código: <code class="sel">${esc(code)}</code>. Usa o mesmo código noutro dispositivo para teres a mesma lista.</div>
+  function accountHtml() {
+    if (loggedIn()) {
+      return `<section class="settings account" aria-label="Conta">
+        <div class="setting-name">Conta: <strong>${esc(account.user)}</strong></div>
+        <div class="setting-hint">As subscrições e os episódios ouvidos ficam guardados na tua conta. Entra com o mesmo utilizador noutro dispositivo para teres tudo igual.</div>
         <div class="setting-hint" id="backup-status">${esc(backupStatusText())}</div>
-        <div class="controls"><button class="btn" data-action="backup-restore">Restaurar do servidor</button><button class="btn" data-action="backup-off">Desativar</button></div>`;
-    } else if (server) {
-      serverPart = `<div class="setting-name">Cópia de segurança no servidor</div>
-        <div class="setting-hint">Escolhe um código pessoal (mínimo 6 caracteres) e guarda-o. Se perderes os dados, ou noutro dispositivo, escreve o mesmo código para recuperar tudo.</div>
-        <form class="search" data-form="backup">
-          <label class="sr-only" for="sync-code">Código pessoal</label>
-          <input class="field" id="sync-code" name="code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Código pessoal" minlength="6" maxlength="64">
-          <button class="btn primary" type="submit">Ativar</button>
-        </form>`;
+        <div class="controls"><button class="btn" data-action="logout">Sair</button></div>
+      </section>`;
     }
+    const busy = sync.loginBusy ? ' disabled' : '';
+    const expired = account && account.user && !account.token;
+    return `<section class="settings account" aria-label="Conta">
+      <div class="setting-name">${expired ? 'Entra de novo' : 'Entrar ou criar conta'}</div>
+      <div class="setting-hint">${expired ? 'A sessão terminou. Os dados deste dispositivo juntam-se aos da conta quando entrares.' : 'Com uma conta, as subscrições e os episódios ouvidos ficam guardados no servidor e não se perdem se o navegador apagar os dados.'}</div>
+      <form class="login" data-form="login">
+        <label class="sr-only" for="login-user">Nome de utilizador</label>
+        <input class="field" id="login-user" name="user" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="Nome de utilizador" value="${esc(account ? account.user : (sync.lastUser || ''))}" required>
+        <label class="sr-only" for="login-pass">Senha</label>
+        <input class="field" id="login-pass" name="pass" type="password" autocomplete="current-password" placeholder="Senha" required>
+        <div class="controls">
+          <button class="btn primary" type="submit" data-mode="entrar"${busy}>Entrar</button>
+          <button class="btn" type="submit" data-mode="registar"${busy}>Criar conta</button>
+        </div>
+      </form>
+    </section>`;
+  }
+
+  function backupHtml() {
     return `<section class="settings" aria-label="Cópia de segurança">
-      ${serverPart}
       <div class="setting-name">Cópia em ficheiro</div>
       <div class="controls">
         <button class="btn" data-action="export">Exportar</button>
         <label class="btn" for="import-file">Importar</label>
         <input class="sr-only" id="import-file" type="file" accept="application/json,.json">
       </div>
+      <div class="setting-name">Recuperar uma cópia antiga (código pessoal)</div>
+      <form class="search" data-form="legacy">
+        <label class="sr-only" for="legacy-code">Código pessoal antigo</label>
+        <input class="field" id="legacy-code" name="code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Código pessoal" minlength="6" maxlength="64">
+        <button class="btn" type="submit">Recuperar</button>
+      </form>
     </section>`;
   }
 
@@ -568,7 +657,7 @@
     </div>`;
     const head = topbar('Por ouvir', items.length ? plural(items.length, 'episódio', 'episódios') : '', controls);
     if (!subsCount) {
-      return head + `<div class="empty">${I.search}<h2>Ainda não tens subscrições</h2><p>Procura um podcast ou cola um link RSS para começar a tua fila. Se tinhas uma cópia de segurança, restaura-a em «Subscrições».</p><a class="btn primary" href="#descobrir">Descobrir podcasts</a></div>`;
+      return head + `<div class="empty">${I.search}<h2>Ainda não tens subscrições</h2><p>Procura um podcast ou cola um link RSS para começar a tua fila.</p>${loggedIn() ? '' : '<a class="btn primary" href="#subscricoes">Entrar na conta</a> '}<a class="btn${loggedIn() ? ' primary' : ''}" href="#descobrir">Descobrir podcasts</a></div>`;
     }
     if (!items.length) {
       return head + `<div class="empty">${I.done}<h2>Estás em dia</h2><p>Não há episódios por ouvir. Usa «Atualizar» para procurar novos episódios.</p></div>`;
@@ -686,9 +775,9 @@
     const subs = Object.values(state.subs).sort((a, b) => a.title.localeCompare(b.title, 'pt'));
     const head = topbar('Subscrições', subs.length ? plural(subs.length, 'série', 'séries') : '');
     if (!subs.length) {
-      return head + `<div class="empty">${I.library}<h2>Sem subscrições</h2><p>Quando subscreveres um podcast, ele aparece aqui. Se tinhas uma cópia de segurança, restaura-a abaixo.</p><a class="btn primary" href="#descobrir">Descobrir podcasts</a></div>` + backupHtml() + settingsHtml();
+      return head + `<div class="empty">${I.library}<h2>Sem subscrições</h2><p>Quando subscreveres um podcast, ele aparece aqui.${loggedIn() ? '' : ' Se já tens conta, entra abaixo para recuperares as tuas subscrições.'}</p><a class="btn primary" href="#descobrir">Descobrir podcasts</a></div>` + accountHtml() + backupHtml() + settingsHtml();
     }
-    return head + settingsHtml() + backupHtml() + `<div class="subs">${subs.map(s => {
+    return head + accountHtml() + settingsHtml() + backupHtml() + `<div class="subs">${subs.map(s => {
       const n = C.pendingCount(state, s.id);
       return `<article class="sub-card">
         <a class="sub-open" href="#serie-${s.id}" aria-label="Ver episódios de ${esc(s.title)}">
@@ -772,9 +861,7 @@
         state.prefs.btResume = state.prefs.btResume === false; save(); render();
         toast(state.prefs.btResume ? 'Retoma ao ligar ao carro.' : 'Não retoma ao ligar ao carro.'); break;
       case 'serie-more': seriesUi.limit += 50; renderSeriesList(); break;
-      case 'backup-restore': restoreBackup(); break;
-      case 'backup-off':
-        delete state.prefs.syncCode; save(true); render(); toast('Cópia no servidor desativada. A cópia já guardada continua lá.'); break;
+      case 'logout': logout(); break;
       case 'retry-audio': playEpisode(state.current, { userInitiated: true }); break;
     }
   });
@@ -792,7 +879,8 @@
     e.preventDefault();
     if (form.dataset.form === 'search') doSearch(form.q.value.trim());
     if (form.dataset.form === 'rss') subscribeRss(form.rss.value.trim());
-    if (form.dataset.form === 'backup') activateBackup(form.code.value);
+    if (form.dataset.form === 'login') login(form.user.value, form.pass.value, !!(e.submitter && e.submitter.dataset.mode === 'registar'));
+    if (form.dataset.form === 'legacy') recoverLegacy(form.code.value);
     if (form.dataset.form === 'serie') { const i = form.querySelector('input'); if (i) i.blur(); }
   });
 
@@ -970,7 +1058,8 @@
     player.pendingSeek = pos;
     audio.src = ep.audio;
     audio.load();
-    audio.play().catch(onPlayReject);
+    if (opts.paused) { player.loading = false; setPlaybackState('paused'); }
+    else audio.play().catch(onPlayReject);
     save(); render(); renderPlayer(); updateMediaSession();
   }
 
@@ -1005,7 +1094,7 @@
       const ep = state.episodes[id];
       if (isFinite(audio.duration) && audio.duration > 0 && !ep.duration) ep.duration = Math.round(audio.duration);
     }
-    save();
+    save(false, false, true);
   }
 
   function stopPlayer() {
@@ -1110,8 +1199,8 @@
     C.markListened(state, id, 'finished');
     save(true);
     if (next) {
-      playEpisode(next.id);
-      toast('A seguir: ' + next.title);
+      playEpisode(next.id, { paused: true });
+      toast('A seguir: ' + next.title + '. Carrega em ▶ para ouvir.');
     } else {
       render(); renderPlayer();
       toast('Episódio terminado. Não há mais episódios para reprodução automática.');
@@ -1304,9 +1393,6 @@
     renderPlayer();
     if (state.prefs.autoStart) startPlayback({ silent: true });
   }
-  syncAvailable().then(ok => {
-    backup.serverOk = ok;
-    if (ok && currentRoute() === 'subscricoes' && !document.activeElement.matches('input')) render();
-    if (ok) syncOnOpen();
-  });
+  pullNow();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pullNow(); });
 })();

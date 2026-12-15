@@ -48,6 +48,7 @@
       progress: {},   // id -> segundos
       prefs: { view: 'date', order: 'desc' },
       current: null,  // id do episódio no leitor
+      removed: { subs: {}, listened: {} }, // marcas de remoção (para juntar dados de vários dispositivos)
       savedAt: 0      // momento da última alteração (para a cópia de segurança)
     };
   }
@@ -64,8 +65,81 @@
       progress: data.progress || {},
       prefs: Object.assign(base.prefs, data.prefs || {}),
       current: data.current || null,
+      removed: {
+        subs: (data.removed && data.removed.subs) || {},
+        listened: (data.removed && data.removed.listened) || {}
+      },
       savedAt: Number(data.savedAt) || 0
     };
+  }
+
+  /**
+   * Junta dois estados (ex.: este dispositivo e o servidor) sem perder nada:
+   * subscrições, episódios e ouvidos de ambos, respeitando as remoções mais recentes.
+   * Preferências, leitor e progresso vêm do estado alterado há menos tempo.
+   */
+  const TOMBSTONE_DAYS = 120;
+  function mergeStates(a, b, now) {
+    a = normalizeState(a) || emptyState();
+    b = normalizeState(b) || emptyState();
+    now = now == null ? Date.now() : now;
+    const [older, newer] = (a.savedAt || 0) > (b.savedAt || 0) ? [b, a] : [a, b];
+    const out = emptyState();
+    const maxMap = (x, y) => {
+      const r = Object.assign({}, x);
+      for (const k of Object.keys(y)) if (!(k in r) || y[k] > r[k]) r[k] = y[k];
+      for (const k of Object.keys(r)) if (now - r[k] > TOMBSTONE_DAYS * DAY) delete r[k];
+      return r;
+    };
+    out.removed.subs = maxMap(older.removed.subs, newer.removed.subs);
+    out.removed.listened = maxMap(older.removed.listened, newer.removed.listened);
+
+    for (const st of [older, newer]) {
+      for (const sub of Object.values(st.subs)) {
+        const prev = out.subs[sub.id];
+        if (!prev) out.subs[sub.id] = Object.assign({}, sub);
+        else {
+          const cutoff = Math.min(prev.cutoff || 0, sub.cutoff || 0) || prev.cutoff || sub.cutoff;
+          // a subscrição mais recente conta para decidir se uma remoção a apaga
+          out.subs[sub.id] = Object.assign({}, prev, sub, {
+            cutoff,
+            subscribedAt: Math.max(prev.subscribedAt || 0, sub.subscribedAt || 0),
+            lastUpdated: Math.max(prev.lastUpdated || 0, sub.lastUpdated || 0)
+          });
+        }
+      }
+      Object.assign(out.episodes, st.episodes);
+    }
+    for (const id of Object.keys(out.subs)) {
+      if ((out.removed.subs[id] || 0) >= (out.subs[id].subscribedAt || 0)) delete out.subs[id];
+    }
+    for (const id of Object.keys(out.episodes)) {
+      if (!out.subs[out.episodes[id].subId]) delete out.episodes[id];
+    }
+    for (const st of [older, newer]) {
+      for (const [id, l] of Object.entries(st.listened)) {
+        if (!out.episodes[id]) continue;
+        const prev = out.listened[id];
+        if (!prev || (l.at || 0) > (prev.at || 0)) out.listened[id] = l;
+      }
+    }
+    for (const [id, l] of Object.entries(out.listened)) {
+      if ((out.removed.listened[id] || 0) > (l.at || 0)) delete out.listened[id];
+    }
+    for (const st of [older, newer]) {
+      for (const [id, p] of Object.entries(st.progress)) if (out.episodes[id] && !out.listened[id]) out.progress[id] = p;
+    }
+    out.prefs = Object.assign({}, older.prefs, newer.prefs);
+    out.current = newer.current && out.episodes[newer.current] ? newer.current
+      : (older.current && out.episodes[older.current] ? older.current : null);
+    out.savedAt = Math.max(a.savedAt || 0, b.savedAt || 0);
+    return out;
+  }
+
+  /** Igualdade do conteúdo que interessa guardar (ignora a hora da última alteração). */
+  function sameContent(a, b) {
+    const strip = s => JSON.stringify(Object.assign({}, s, { savedAt: 0 }));
+    return strip(a) === strip(b);
   }
 
   function loadState(storage) {
@@ -162,9 +236,10 @@
     if (feed.image) sub.image = feed.image;
   }
 
-  function unsubscribe(state, subId) {
+  function unsubscribe(state, subId, now) {
     if (!state.subs[subId]) return false;
     delete state.subs[subId];
+    if (state.removed) state.removed.subs[subId] = now == null ? Date.now() : now;
     for (const id of Object.keys(state.episodes)) {
       if (state.episodes[id].subId === subId) {
         delete state.episodes[id];
@@ -207,6 +282,7 @@
   function requeue(state, id) {
     if (!state.listened[id]) return false;
     delete state.listened[id];
+    if (state.removed) state.removed.listened[id] = Date.now();
     return true;
   }
 
@@ -479,7 +555,7 @@
   return {
     DAY, CUTOFF_DAYS, STORAGE_KEY,
     hash, subIdFor, episodeIdFor, normalizeFeedUrl,
-    emptyState, normalizeState, loadState, saveState,
+    emptyState, normalizeState, loadState, saveState, mergeStates, sameContent,
     addSubscription, mergeEpisodes, updateSubscriptionMeta, unsubscribe, setAutoplay,
     isListened, markListened, markAllListened, requeue,
     queue, queueBySeries, listenedList, pendingCount, nextEpisode, seriesEpisodes, normalizeText,
