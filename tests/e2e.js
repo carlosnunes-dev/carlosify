@@ -103,9 +103,14 @@ async function main() {
     }
     return [400, {}];
   }
+  let fakeVersion = null;
   // Rede simulada: o proxy local responde com os feeds de teste; os pedidos externos são bloqueados.
   await context.route('**/*', async (route) => {
     const url = new URL(route.request().url());
+    if (fakeVersion && url.pathname.endsWith('/index.html') && url.searchParams.get('nv')) {
+      const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').replace(/CARLOSIFY_VERSION = "[^"]+"/, `CARLOSIFY_VERSION = "${fakeVersion}"`);
+      return route.fulfill({ contentType: 'text/html', body: html });
+    }
     if (url.pathname === '/api/proxy') {
       const target = url.searchParams.get('url');
       proxied.push(target);
@@ -282,9 +287,15 @@ async function main() {
   // Por ouvir agora: Alfa 13 (a tocar), Alfa 5, Beta 3, Beta 2, Alfa 1
   await page.click('.ep:has-text("Alfa 1 dia") [data-action="play"]');
   await waitCurrent('Alfa 1 dia');
+  // Simula o Android: o primeiro play() depois de trocar de ficheiro é interrompido (AbortError)
+  await page.evaluate(() => {
+    const a = window.Carlosify.audio, real = a.play;
+    let n = 0; // a 1.ª chamada é a do próprio teste (finish); a 2.ª é a da app no fim do episódio
+    a.play = function () { if (++n === 1) return real.call(a); a.play = real; return Promise.reject(new DOMException('interrompido', 'AbortError')); };
+  });
   await finish();
   await waitCurrent('Alfa 13 dias');
-  step('sem episódio seguinte na série, passa ao mais antigo de todas as séries (Alfa 1 → Alfa 13)');
+  step('sem episódio seguinte na série, passa ao mais antigo de todas as séries (Alfa 1 → Alfa 13), mesmo que o primeiro play() seja interrompido');
 
   await page.click('[data-action="view"][data-value="series"]');
   await finish();
@@ -560,6 +571,18 @@ async function main() {
   await page.waitForSelector('.ep:has-text("Alfa novo")', { timeout: 8000 });
   await page.waitForSelector('.toast:has-text("episódio novo")', { timeout: 4000 });
   step('ao abrir a app, os podcasts são atualizados sozinhos e os novos episódios entram na fila');
+
+  /* --- Versão nova publicada: a página antiga em cache recarrega sozinha --- */
+  fakeVersion = '2099-01-01.1';
+  let loads = 0;
+  page.on('domcontentloaded', () => loads++);
+  await page.evaluate(() => window.__ms.pause());
+  await page.reload();
+  await page.waitForFunction(v => sessionStorage.getItem('carlosify-reload') === v, fakeVersion, { timeout: 8000 });
+  await page.waitForTimeout(1500);
+  assert.equal(loads, 2, 'recarregou uma vez (e não entra em ciclo)');
+  fakeVersion = null;
+  step('ao abrir, se houver versão nova publicada, a app recarrega sozinha');
 
   // Ecrã largo
   await page.setViewportSize({ width: 1280, height: 800 });
