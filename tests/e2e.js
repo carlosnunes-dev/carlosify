@@ -274,27 +274,25 @@ async function main() {
   await waitCurrent('Alfa 15 dias');
   await shot('05-leitor');
   await finish();
-  await waitLoadedPaused('Alfa 13 dias');
+  await waitCurrent('Alfa 13 dias');
   st = await S();
   assert.equal(st.listened[Object.values(st.episodes).find(e => e.title === 'Alfa 15 dias').id].reason, 'finished');
-  await page.waitForTimeout(500);
-  assert.ok(await page.evaluate(() => window.Carlosify.audio.paused), 'o episódio seguinte fica em pausa');
-  step('ao terminar marca como ouvido e carrega o episódio seguinte da mesma série em pausa (Alfa 15 → Alfa 13)');
+  step('ao terminar marca como ouvido e arranca sozinho o episódio seguinte da mesma série (Alfa 15 → Alfa 13)');
 
   // Por ouvir agora: Alfa 13 (a tocar), Alfa 5, Beta 3, Beta 2, Alfa 1
   await page.click('.ep:has-text("Alfa 1 dia") [data-action="play"]');
   await waitCurrent('Alfa 1 dia');
   await finish();
-  await waitLoadedPaused('Alfa 13 dias');
+  await waitCurrent('Alfa 13 dias');
   step('sem episódio seguinte na série, passa ao mais antigo de todas as séries (Alfa 1 → Alfa 13)');
 
   await page.click('[data-action="view"][data-value="series"]');
   await finish();
-  await waitLoadedPaused('Alfa 5 dias');
+  await waitCurrent('Alfa 5 dias');
   step('o mesmo na vista «Por série» (Alfa 13 → Alfa 5, o lançado a seguir)');
 
   await finish();
-  await waitLoadedPaused('Beta 3 dias');
+  await waitCurrent('Beta 3 dias');
   step('fim da série: passa ao mais antigo das outras séries (Alfa 5 → Beta 3)');
 
   // Beta com reprodução automática desligada: não começa sozinha
@@ -552,6 +550,16 @@ async function main() {
   assert.equal(await page.evaluate(() => location.hash), '#por-ouvir');
   step('link #tocar começa a reprodução');
   await page.evaluate(() => window.__ms.pause());
+
+  /* --- Atualização automática ao abrir a app --- */
+  FEEDS['https://exemplo.pt/alfa.xml'] = FEEDS['https://exemplo.pt/alfa.xml'].replace('<item>',
+    `<item><title>Alfa novo</title><guid>anovo</guid><pubDate>${rfc(NOW)}</pubDate><enclosure url="${BASE}tests/fixtures/silencio.wav?ep=anovo" type="audio/wav" length="48044"/></item>\n<item>`);
+  await page.evaluate(() => window.__ms.pause());
+  await page.goto(BASE + '#por-ouvir');
+  await page.reload();
+  await page.waitForSelector('.ep:has-text("Alfa novo")', { timeout: 8000 });
+  await page.waitForSelector('.toast:has-text("episódio novo")', { timeout: 4000 });
+  step('ao abrir a app, os podcasts são atualizados sozinhos e os novos episódios entram na fila');
 
   // Ecrã largo
   await page.setViewportSize({ width: 1280, height: 800 });
