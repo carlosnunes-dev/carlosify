@@ -1061,6 +1061,8 @@
     player.pendingSeek = pos;
     audio.src = ep.audio;
     audio.load();
+    player.wantPlay = !opts.paused;
+    player.autoNext = !!opts.auto;
     if (opts.paused) { player.loading = false; setPlaybackState('paused'); }
     else audio.play().catch(onPlayReject);
     save(); render(); renderPlayer(); updateMediaSession();
@@ -1068,7 +1070,8 @@
 
   function onPlayReject(err) {
     if (err && err.name === 'NotAllowedError') {
-      player.loading = false; player.blocked = true; renderPlayer();
+      player.loading = false; player.blocked = true; player.wantPlay = false; renderPlayer();
+      if (player.autoNext) toast('O telemóvel não deixou começar sozinho. Toca em ▶ para ouvir.');
       return;
     }
     if (err && err.name === 'AbortError') return;
@@ -1120,13 +1123,17 @@
   });
   audio.addEventListener('playing', () => {
     player.loading = false; player.error = ''; player.blocked = false; player.userPaused = false;
-    player.resumeOnDevice = false;
+    player.resumeOnDevice = false; player.wantPlay = false;
     clearTimeout(player.stallTimer);
     renderPlayer();
   });
+  /* Se o play() foi interrompido (ex.: Android ao trocar de ficheiro), tenta de novo quando o áudio está pronto */
+  audio.addEventListener('canplay', () => {
+    if (player.wantPlay && audio.paused && !player.error && !player.blocked) audio.play().catch(onPlayReject);
+  });
   audio.addEventListener('waiting', () => { player.loading = true; renderPlayer(); watchStall(); });
   audio.addEventListener('stalled', watchStall);
-  function userPause() { if (!audio.paused) player.userPaused = true; audio.pause(); }
+  function userPause() { if (!audio.paused) player.userPaused = true; player.wantPlay = false; audio.pause(); }
   function setPlaybackState(v) { try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = v; } catch (e) {} }
   audio.addEventListener('pause', () => {
     clearTimeout(player.stallTimer);
@@ -1202,7 +1209,7 @@
     C.markListened(state, id, 'finished');
     save(true);
     if (next) {
-      playEpisode(next.id);
+      playEpisode(next.id, { auto: true });
       toast('A seguir: ' + next.title);
     } else {
       render(); renderPlayer();
@@ -1402,9 +1409,25 @@
     if (ui.lastRefresh && Date.now() - ui.lastRefresh < AUTO_REFRESH_GAP) return;
     refreshAll({ silent: true });
   }
-  Promise.resolve(pullNow()).catch(() => {}).then(autoRefresh);
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return;
+  /* Se o telemóvel ainda tem a página antiga em cache, recarrega para a versão publicada */
+  async function checkNewVersion() {
+    try {
+      if (!window.fetch || !window.CARLOSIFY_VERSION || location.protocol === 'file:') return;
+      const res = await fetch('index.html?nv=' + Date.now(), { cache: 'no-store' });
+      if (!res.ok) return;
+      const m = (await res.text()).match(/CARLOSIFY_VERSION\s*=\s*"([^"]+)"/);
+      if (!m || m[1] === window.CARLOSIFY_VERSION) return;
+      if (!audio.paused) return; // não interromper o que está a tocar
+      if (sessionStorage.getItem('carlosify-reload') === m[1]) return; // evita ciclos
+      sessionStorage.setItem('carlosify-reload', m[1]);
+      savePosition(); save(true);
+      location.reload();
+    } catch (e) {}
+  }
+  function onOpen() {
+    checkNewVersion();
     Promise.resolve(pullNow()).catch(() => {}).then(autoRefresh);
-  });
+  }
+  onOpen();
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) onOpen(); });
 })();
