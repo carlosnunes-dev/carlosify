@@ -956,9 +956,11 @@
     return 'Não foi possível ler o feed: ' + (e && e.message ? e.message : 'erro desconhecido');
   }
 
-  async function refreshAll() {
+  async function refreshAll(opts) {
+    opts = opts || {};
     const subs = Object.values(state.subs);
     if (!subs.length || ui.refreshing) return;
+    ui.lastRefresh = Date.now();
     ui.refreshing = true; render();
     let added = 0, failed = [];
     let next = 0;
@@ -976,6 +978,7 @@
     await Promise.all([worker(), worker(), worker()]);
     ui.refreshing = false;
     save(true); render();
+    if (opts.silent) { if (added) toast(plural(added, 'episódio novo', 'episódios novos') + ' na fila.'); return; }
     let msg = added ? plural(added, 'episódio novo', 'episódios novos') + ' na fila.' : 'Sem episódios novos.';
     if (failed.length) msg += ' Não foi possível atualizar: ' + failed.slice(0, 3).join(', ') + (failed.length > 3 ? '…' : '') + '.';
     toast(msg);
@@ -1199,8 +1202,8 @@
     C.markListened(state, id, 'finished');
     save(true);
     if (next) {
-      playEpisode(next.id, { paused: true });
-      toast('A seguir: ' + next.title + '. Carrega em ▶ para ouvir.');
+      playEpisode(next.id);
+      toast('A seguir: ' + next.title);
     } else {
       render(); renderPlayer();
       toast('Episódio terminado. Não há mais episódios para reprodução automática.');
@@ -1393,6 +1396,15 @@
     renderPlayer();
     if (state.prefs.autoStart) startPlayback({ silent: true });
   }
-  pullNow();
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) pullNow(); });
+  /* Atualizar os podcasts ao abrir a app (e ao voltar a ela, se passaram 30 min) */
+  const AUTO_REFRESH_GAP = 30 * 60 * 1000;
+  function autoRefresh() {
+    if (ui.lastRefresh && Date.now() - ui.lastRefresh < AUTO_REFRESH_GAP) return;
+    refreshAll({ silent: true });
+  }
+  Promise.resolve(pullNow()).catch(() => {}).then(autoRefresh);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    Promise.resolve(pullNow()).catch(() => {}).then(autoRefresh);
+  });
 })();
