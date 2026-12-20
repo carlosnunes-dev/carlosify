@@ -214,3 +214,34 @@ test('junção de dados: remover e voltar à fila propagam-se, voltar a subscrev
   const m2 = C.mergeStates(a, c, NOW + 300);
   assert.equal(Object.keys(m2.subs).length, 2);
 });
+
+test('cópia compacta: sem episódios antigos da regra dos 14 dias, e volta igual depois de atualizar o feed', () => {
+  const s = C.emptyState();
+  const f = feed('A', [1, 5, 30, 60]);
+  const { sub } = C.addSubscription(s, f, 'https://a/feed', NOW);
+  const old = C.listenedList(s).map(e => e.id);
+  assert.equal(old.length, 2);
+  const manual = C.queue(s)[1];
+  C.markListened(s, manual.id, 'manual', NOW);
+  const compact = C.compactState(s);
+  assert.equal(Object.keys(compact.episodes).length, 2, 'só ficam os 2 recentes');
+  assert.ok(old.every(id => !compact.episodes[id] && !compact.listened[id]));
+  assert.equal(compact.listened[manual.id].reason, 'manual', 'marcações feitas à mão ficam');
+  assert.ok(!('image' in compact.episodes[manual.id]) || compact.episodes[manual.id].image !== sub.image);
+  // noutro dispositivo: carrega a cópia compacta e atualiza o feed
+  const other = C.normalizeState(JSON.parse(JSON.stringify(compact)));
+  C.mergeEpisodes(other, other.subs[sub.id], f.items, NOW + 3 * DAY);
+  assert.deepEqual(titles(C.queue(other)), titles(C.queue(s)));
+  assert.deepEqual(other.listened, s.listened, 'os antigos voltam como ouvidos, com a mesma data');
+  other.subs[sub.id].lastUpdated = sub.lastUpdated;
+  assert.ok(C.sameContent(other, s), 'conteúdo igual (a ordem das chaves não conta)');
+});
+
+test('juntar uma cópia compacta com a completa não perde campos dos episódios', () => {
+  const s = C.emptyState();
+  C.addSubscription(s, feed('A', [1, 2]), 'https://a/feed', NOW);
+  const compact = C.normalizeState(JSON.parse(JSON.stringify(C.compactState(s))));
+  const merged = C.mergeStates(s, Object.assign(compact, { savedAt: NOW + 1 }), NOW);
+  for (const ep of Object.values(s.episodes)) assert.equal(merged.episodes[ep.id].duration, 600);
+  assert.equal(C.queue(merged)[0].pubDate, C.queue(s)[0].pubDate);
+});

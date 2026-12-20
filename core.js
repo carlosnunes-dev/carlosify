@@ -57,10 +57,16 @@
   function normalizeState(data) {
     const base = emptyState();
     if (!data || typeof data !== 'object' || typeof data.subs !== 'object' || !data.subs) return null;
+    const episodes = {};
+    for (const [id, ep] of Object.entries(data.episodes || {})) {
+      if (!ep || typeof ep !== 'object') continue;
+      // a cópia compacta omite campos vazios: só a data é precisa para ordenar
+      episodes[id] = Object.assign({}, ep, { id, pubDate: Number(ep.pubDate) || 0 });
+    }
     return {
       version: 1,
       subs: data.subs || {},
-      episodes: data.episodes || {},
+      episodes,
       listened: data.listened || {},
       progress: data.progress || {},
       prefs: Object.assign(base.prefs, data.prefs || {}),
@@ -108,7 +114,8 @@
           });
         }
       }
-      Object.assign(out.episodes, st.episodes);
+      // junta os campos de cada episódio (a cópia compacta não tem todos)
+      for (const [id, ep] of Object.entries(st.episodes)) out.episodes[id] = Object.assign({}, out.episodes[id], ep);
     }
     for (const id of Object.keys(out.subs)) {
       if ((out.removed.subs[id] || 0) >= (out.subs[id].subscribedAt || 0)) delete out.subs[id];
@@ -138,8 +145,39 @@
 
   /** Igualdade do conteúdo que interessa guardar (ignora a hora da última alteração). */
   function sameContent(a, b) {
-    const strip = s => JSON.stringify(Object.assign({}, s, { savedAt: 0 }));
+    // compara sem depender da ordem das chaves
+    const canon = v => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']'
+      : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}'
+      : JSON.stringify(v);
+    const strip = s => canon(Object.assign({}, compactState(s), { savedAt: 0 }));
     return strip(a) === strip(b);
+  }
+
+  /**
+   * Versão compacta do estado, para guardar no navegador e no servidor.
+   * Os episódios antigos que a regra dos 14 dias marcou como ouvidos não são guardados:
+   * voltam a vir do feed na próxima atualização, já como ouvidos (a regra usa o limite guardado na série).
+   * Também não se guardam campos vazios nem a capa do episódio quando é igual à da série.
+   */
+  function compactState(state) {
+    const out = Object.assign({}, state, { episodes: {}, listened: {}, progress: {} });
+    for (const [id, ep] of Object.entries(state.episodes || {})) {
+      const sub = state.subs[ep.subId];
+      if (!sub) continue;
+      const l = state.listened[id];
+      if (l && l.reason === 'auto' && id !== state.current && ep.pubDate && sub.cutoff && ep.pubDate < sub.cutoff) continue;
+      const e = {};
+      for (const k of Object.keys(ep)) {
+        const v = ep[k];
+        if (v === '' || v === 0 || v == null || k === 'id') continue;
+        if (k === 'image' && v === sub.image) continue;
+        e[k] = v;
+      }
+      out.episodes[id] = e;
+      if (l) out.listened[id] = l;
+      if (state.progress[id] != null) out.progress[id] = state.progress[id];
+    }
+    return out;
   }
 
   function loadState(storage) {
@@ -153,7 +191,7 @@
   }
 
   function saveState(storage, state) {
-    storage.setItem(STORAGE_KEY, JSON.stringify(state));
+    storage.setItem(STORAGE_KEY, JSON.stringify(compactState(state)));
   }
 
   /* ---------- subscrições ---------- */
@@ -219,7 +257,8 @@
       state.episodes[id] = fields;
       added++;
       if (fields.pubDate && fields.pubDate < sub.cutoff) {
-        state.listened[id] = { at: now, reason: 'auto' };
+        // a data fixa (a da subscrição) faz com que o episódio reconstruído do feed fique igual
+        state.listened[id] = { at: sub.subscribedAt || now, reason: 'auto' };
       } else {
         pending++;
       }
@@ -555,7 +594,7 @@
   return {
     DAY, CUTOFF_DAYS, STORAGE_KEY,
     hash, subIdFor, episodeIdFor, normalizeFeedUrl,
-    emptyState, normalizeState, loadState, saveState, mergeStates, sameContent,
+    emptyState, normalizeState, loadState, saveState, mergeStates, sameContent, compactState,
     addSubscription, mergeEpisodes, updateSubscriptionMeta, unsubscribe, setAutoplay,
     isListened, markListened, markAllListened, requeue,
     queue, queueBySeries, listenedList, pendingCount, nextEpisode, seriesEpisodes, normalizeText,

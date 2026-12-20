@@ -1,0 +1,72 @@
+# Publica no VPS (https://apensarem.net/carlosify/) sempre que o main muda, depois de os testes passarem.
+# O GitHub Pages publica sozinho a partir do main.
+#
+# Precisa destes segredos (Settings > Secrets and variables > Actions):
+#   VPS_HOST     ex.: apensarem.net
+#   VPS_USER     ex.: root
+#   VPS_SSH_KEY  chave privada SSH (só para publicar), cuja chave pública está no authorized_keys do VPS
+#   VPS_PATH     opcional; por omissão /var/www/html/site-apensarem/carlosify
+# (variável opcional SITE_URL, por omissão https://apensarem.net/carlosify/, para confirmar a versão)
+# Sem os segredos, o passo de publicação é saltado (os testes correm na mesma).
+name: Publicar
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: publicar
+  cancel-in-progress: false
+
+jobs:
+  testes:
+    uses: ./.github/workflows/testes.yml
+
+  vps:
+    needs: testes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PATH: ${{ secrets.VPS_PATH || '/var/www/html/site-apensarem/carlosify' }}
+      SITE_URL: ${{ vars.SITE_URL || 'https://apensarem.net/carlosify/' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Segredos configurados?
+        id: cfg
+        env:
+          TEM_CHAVE: ${{ secrets.VPS_SSH_KEY != '' }}
+        run: |
+          if [ -z "$VPS_HOST" ] || [ "$TEM_CHAVE" != "true" ]; then
+            echo "::notice::Sem os segredos VPS_HOST e VPS_SSH_KEY: a publicação no VPS foi saltada."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Chave SSH
+        if: steps.cfg.outputs.ok == 'true'
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_publicar
+          chmod 600 ~/.ssh/id_publicar
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+      - name: Enviar ficheiros
+        if: steps.cfg.outputs.ok == 'true'
+        run: |
+          SSH="ssh -i ~/.ssh/id_publicar -o BatchMode=yes"
+          # só os ficheiros da app; a pasta dados/ (contas) nunca é tocada
+          rsync -rtv --chmod=D755,F644 -e "$SSH" \
+            index.html styles.css core.js app.js sw.js manifest.webmanifest api.php proxy.php icons \
+            "$VPS_USER@$VPS_HOST:$VPS_PATH/"
+          # ficheiro antigo retirado (cópia por código pessoal)
+          $SSH "$VPS_USER@$VPS_HOST" "rm -f '$VPS_PATH/sync.php'"
+      - name: Confirmar a versão publicada
+        if: steps.cfg.outputs.ok == 'true'
+        run: |
+          V=$(grep -o 'CARLOSIFY_VERSION = "[^"]*"' index.html | cut -d'"' -f2)
+          for i in 1 2 3; do
+            if curl -fsS "${SITE_URL}index.html?nv=$(date +%s)" | grep -q "$V"; then echo "Publicado: versão $V"; exit 0; fi
+            sleep 5
+          done
+          echo "::error::O VPS não mostra a versão $V"; exit 1
