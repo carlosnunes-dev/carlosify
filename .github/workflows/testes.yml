@@ -1,0 +1,27 @@
+# Corre os testes em cada envio e em cada pull request.
+name: Testes
+on:
+  push:
+    branches-ignore: [main]   # no main, os testes correm dentro de «Publicar»
+  pull_request:
+  workflow_call:
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Versão igual em todos os ficheiros
+        run: node tools/versao.js --verificar
+      - name: Sintaxe PHP
+        run: for f in *.php; do php -l "$f"; done
+      - name: Testes da lógica
+        run: node --test tests/core.test.js
+      - name: Instalar o Playwright
+        run: npm install --no-audit --no-fund && npx playwright install --with-deps chromium
+      - name: Testes de ponta a ponta
+        run: node tests/e2e.js

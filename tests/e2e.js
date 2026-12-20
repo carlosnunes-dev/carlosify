@@ -70,9 +70,9 @@ async function main() {
   const server = require(path.join(ROOT, 'server.js'));
   await new Promise(r => server.listen(PORT, '127.0.0.1', r));
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'pt-PT' });
+  // o service worker fica desligado aqui (a rede é simulada); tem um teste próprio no fim
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'pt-PT', serviceWorkers: 'block' });
   const proxied = [];
-  const syncStore = {};
   /* Servidor de contas simulado (mesmo protocolo do api.php) */
   const contas = {};
   const apiLog = [];
@@ -124,13 +124,6 @@ async function main() {
     if (url.pathname.endsWith('/api.php')) {
       const r = apiMock(JSON.parse(route.request().postData() || '{}'));
       return route.fulfill({ status: r[0], contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(r[1]) });
-    }
-    if (url.pathname.endsWith('/sync.php')) {
-      if (url.searchParams.get('ping')) return route.fulfill({ contentType: 'application/json', body: '{"sync":true}' });
-      const code = url.searchParams.get('code');
-      if (route.request().method() === 'POST') { syncStore[code] = route.request().postData(); return route.fulfill({ contentType: 'application/json', body: '{"ok":true}' }); }
-      if (!syncStore[code]) return route.fulfill({ status: 404, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: '{"erro":"Sem cópia"}' });
-      return route.fulfill({ contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: syncStore[code] });
     }
     if (url.hostname === 'img.test') return route.fulfill({ contentType: 'image/png', body: PNG });
     if (url.hostname === '127.0.0.1') return route.continue();
@@ -232,9 +225,20 @@ async function main() {
   step('ordem invertida em ambas as vistas e guardada após recarregar');
 
   /* --- Marcação individual e reposição --- */
+  await page.evaluate(() => { document.querySelector('.ep').__marca = 1; document.querySelector('#nav a').__marca = 1; });
   await page.click('.ep:has-text("Beta 3 dias") [data-action="mark"]');
   assert.ok(!(await titlesIn('#view')).includes('Beta 3 dias'));
-  step('marcação individual com ✓');
+  assert.ok(await page.evaluate(() => document.querySelector('.ep').__marca === 1 && document.querySelector('#nav a').__marca === 1),
+    'só o episódio marcado sai do ecrã; o resto da lista e o menu ficam (não são redesenhados)');
+  step('marcação individual com ✓ (só muda o que mudou no ecrã)');
+
+  /* --- Guardar menos: os episódios antigos da regra dos 14 dias não são guardados --- */
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('carlosify:v1')));
+  const storedTitles = Object.values(stored.episodes).map(e => e.title);
+  assert.ok(!storedTitles.includes('Alfa 30 dias') && !storedTitles.includes('Beta 20 dias'), 'episódios antigos (regra dos 14 dias) fora do armazenamento');
+  assert.ok(storedTitles.includes('Alfa 1 dia') && storedTitles.includes('Beta 3 dias'), 'episódios por ouvir e marcados guardados');
+  assert.ok(!Object.values(stored.episodes).some(e => e.image === 'https://img.test/beta.png'), 'capa igual à da série não é repetida');
+  step('armazenamento compacto: sem episódios antigos da regra dos 14 dias nem capas repetidas');
   await go('ja-ouvidos');
   await page.click('.ep:has-text("Alfa 15 dias") [data-action="requeue"]');
   await page.click('.ep:has-text("Beta 3 dias") [data-action="requeue"]');
@@ -345,8 +349,54 @@ async function main() {
   assert.ok(await page.evaluate(() => window.Carlosify.audio.currentTime > 30));
   await page.click('.sheet [data-action="back"]');
   assert.ok(await page.evaluate(() => Math.abs(window.Carlosify.audio.currentTime - 18) < 1));
-  await page.click('[data-action="close-player"]');
   step('recuo de 15 s e avanço de 30 s');
+
+  /* --- Velocidade de reprodução --- */
+  await page.click('.sheet [data-action="rate"]');
+  assert.equal(await page.evaluate(() => window.Carlosify.audio.playbackRate), 1.25);
+  await page.click('.sheet [data-action="rate"]');
+  assert.equal(await page.evaluate(() => window.Carlosify.audio.playbackRate), 1.5);
+  assert.match(await page.textContent('.sheet [data-action="rate"]'), /1,5×/);
+  assert.equal((await S()).prefs.rate, 1.5);
+  step('velocidade de reprodução (1,25× → 1,5×), guardada nas preferências');
+
+  /* --- Descarregar o episódio para ouvir sem rede --- */
+  await page.click('.sheet [data-action="download"]');
+  await page.waitForSelector('.sheet [data-action="download-delete"]', { timeout: 8000 });
+  await page.click('[data-action="close-player"]');
+  await page.waitForSelector('.ep:has-text("Alfa 13 dias") .dl-mark');
+  await page.reload();
+  await page.waitForSelector('.ep:has-text("Alfa 13 dias") .dl-mark');
+  await page.waitForFunction(() => (window.Carlosify.audio.getAttribute('src') || '').startsWith('blob:'));
+  assert.equal(await page.evaluate(() => window.Carlosify.audio.playbackRate), 1.5, 'a velocidade mantém-se depois de recarregar');
+  // sem rede, o episódio descarregado toca
+  await context.setOffline(true);
+  await page.click('.mini [data-action="toggle"]');
+  await page.waitForFunction(() => !window.Carlosify.audio.paused && window.Carlosify.audio.currentTime > 18.5, null, { timeout: 8000 });
+  await page.click('.mini [data-action="toggle"]');
+  await context.setOffline(false);
+  await go('subscricoes');
+  assert.match(await page.textContent('[aria-label="Episódios descarregados"]'), /1 episódio/);
+  await go('por-ouvir');
+  step('descarregar episódio: fica marcado na lista, continua depois de recarregar e toca sem rede');
+  await page.click('[data-action="open-player"]');
+  await page.click('.sheet [data-action="rate"]'); await page.click('.sheet [data-action="rate"]');
+  await page.click('.sheet [data-action="rate"]'); await page.click('.sheet [data-action="rate"]');
+  assert.equal(await page.evaluate(() => window.Carlosify.audio.playbackRate), 1);
+  await page.click('[data-action="close-player"]');
+
+  /* --- O descarregado é apagado quando o episódio fica ouvido --- */
+  await go('ja-ouvidos');
+  await page.click('.ep:has-text("Alfa 5 dias") [data-action="play"]');
+  await waitCurrent('Alfa 5 dias');
+  await page.evaluate(() => window.__ms.pause());
+  await go('por-ouvir');
+  await page.click('.ep:has-text("Alfa 13 dias") [data-action="mark"]');
+  await page.waitForFunction(async () => (await (await caches.open('carlosify-episodios')).keys()).length === 0);
+  step('o episódio descarregado é apagado sozinho quando fica ouvido');
+  await go('ja-ouvidos');
+  await page.click('.ep:has-text("Alfa 13 dias") [data-action="requeue"]');
+  await go('por-ouvir');
 
   /* --- Falha de áudio --- */
   await go('descobrir');
@@ -431,7 +481,6 @@ async function main() {
     await page.waitForFunction(() => window.Carlosify && Object.keys(window.Carlosify.state.subs).length === 0);
   };
   const nSubs = async () => Object.keys((await S()).subs).length;
-  syncStore['codigo-antigo'] = JSON.stringify({ subs: {}, episodes: {}, savedAt: 1 });
 
   await page.waitForSelector('[data-form="login"]');
   await shot('11-conta');
@@ -443,6 +492,7 @@ async function main() {
   assert.equal(Object.keys(contas.carlos.dados.subs).length, 2, 'subscrições guardadas na conta');
   const listenedOnServer = Object.keys(contas.carlos.dados.listened).length;
   assert.ok(listenedOnServer > 0, 'episódios ouvidos guardados na conta');
+  assert.ok(!Object.values(contas.carlos.dados.episodes).some(e => e.title === 'Beta 20 dias'), 'episódios antigos da regra dos 14 dias não vão para o servidor');
   step('criar conta: as subscrições e os ouvidos deste dispositivo vão para o servidor');
 
   // Alteração depois de entrar: vai para o servidor
@@ -503,13 +553,7 @@ async function main() {
   await page.click('.modal [data-m="ok"]');
   await page.waitForFunction(() => Object.keys(window.Carlosify.state.subs).length === 2);
   step('importar de ficheiro');
-  syncStore['codigo-antigo'] = fs.readFileSync(exported, 'utf8');
-  await clearBrowser();
-  await go('subscricoes');
-  await page.fill('#legacy-code', 'codigo-antigo');
-  await page.click('[data-form="legacy"] button');
-  await page.waitForFunction(() => Object.keys(window.Carlosify.state.subs).length === 2);
-  step('recuperar uma cópia antiga com o código pessoal');
+  assert.equal(await page.locator('#legacy-code').count(), 0, 'o código pessoal antigo (sync.php) já não existe');
 
   // Entrar com os dados locais: junta sem duplicar
   await page.fill('#login-user', 'carlos');
@@ -590,6 +634,21 @@ async function main() {
   await shot('09-desktop');
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
   assert.ok(!overflow, 'sem deslocamento horizontal');
+
+  /* --- Service worker: a app abre sem rede --- */
+  const ctx2 = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'pt-PT' });
+  const p2 = await ctx2.newPage();
+  p2.on('pageerror', e => errors.push(e.message));
+  await p2.goto(BASE);
+  await p2.waitForFunction(() => navigator.serviceWorker && navigator.serviceWorker.controller, null, { timeout: 10000 }).catch(() => {});
+  await p2.waitForFunction(async () => (await caches.keys()).some(k => k.startsWith('carlosify-app-')));
+  await p2.waitForFunction(async () => (await (await caches.open((await caches.keys()).find(k => k.startsWith('carlosify-app-')))).keys()).length >= 5);
+  await ctx2.setOffline(true);
+  await p2.reload();
+  await p2.waitForSelector('#nav a', { timeout: 8000 });
+  assert.equal(await p2.textContent('h1'), 'Por ouvir');
+  await ctx2.close();
+  step('service worker: a app abre sem rede');
 
   assert.deepEqual(errors, [], 'sem erros de JavaScript');
   console.log('\nTodos os testes de ponta a ponta passaram.');

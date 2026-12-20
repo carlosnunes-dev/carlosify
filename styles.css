@@ -139,6 +139,8 @@ a.btn.primary { color: var(--accent-ink); }
 }
 .ep-meta { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ep-meta .series { color: var(--ink); opacity: .8; }
+.ep-meta .dl-mark { color: var(--accent); display: inline-flex; vertical-align: -3px; }
+.ep-meta .dl-mark svg { width: 15px; height: 15px; }
 .ep.playing .ep-title { color: var(--accent); }
 .ep-bar { height: 3px; border-radius: 3px; background: var(--surface-2); overflow: hidden; margin-top: 4px; max-width: 160px; }
 .ep-bar span { display: block; height: 100%; background: var(--accent); }

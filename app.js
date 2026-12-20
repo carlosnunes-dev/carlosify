@@ -33,6 +33,7 @@
       }
     };
     if (now) run(); else saveTimer = setTimeout(run, 250);
+    if (!flushOnly && typeof cleanupDownloads === 'function') cleanupDownloads();
   }
   window.addEventListener('pagehide', () => { save(true, true); flushBackup(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { save(true, true); flushBackup(); } });
@@ -74,6 +75,49 @@
   }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
 
+  /* =========================================================
+   * Atualização do ecrã: em vez de substituir tudo (innerHTML), compara o HTML novo com o que
+   * está no ecrã e só altera o que mudou. Mantém a posição da lista, o foco e as capas já carregadas.
+   * Os elementos com data-key (ou data-ep, ou id) são reconhecidos mesmo que mudem de lugar.
+   * ========================================================= */
+  function keyOf(n) {
+    return n.nodeType === 1 ? (n.getAttribute('data-key') || n.getAttribute('data-ep') || n.id || null) : null;
+  }
+  function morph(el, html) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    morphChildren(el, tpl.content);
+  }
+  function morphChildren(from, to) {
+    const keyed = new Map();
+    for (const c of Array.from(from.childNodes)) { const k = keyOf(c); if (k && !keyed.has(k)) keyed.set(k, c); }
+    let cur = from.firstChild;
+    for (const t of Array.from(to.childNodes)) {
+      const k = keyOf(t);
+      let match = null;
+      if (k) { const m = keyed.get(k); if (m && m.nodeName === t.nodeName) { match = m; keyed.delete(k); } }
+      else if (cur && !keyOf(cur) && cur.nodeType === t.nodeType && cur.nodeName === t.nodeName) match = cur;
+      if (match) {
+        if (match === cur) cur = cur.nextSibling; else from.insertBefore(match, cur);
+        morphNode(match, t);
+      } else {
+        from.insertBefore(t, cur);
+      }
+    }
+    while (cur) { const n = cur.nextSibling; from.removeChild(cur); cur = n; }
+  }
+  function morphNode(a, b) {
+    if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
+    for (const at of Array.from(a.attributes)) if (!b.hasAttribute(at.name)) a.removeAttribute(at.name);
+    for (const at of Array.from(b.attributes)) if (a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value);
+    if (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') {
+      const v = b.getAttribute('value') || '';
+      if (document.activeElement !== a && a.value !== v && a.type !== 'file') a.value = v;
+      return;
+    }
+    morphChildren(a, b);
+  }
+
   /* Ícones (SVG em linha) */
   const I = {
     queue: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h11M4 12h11M4 18h7"/><path d="M17 15v6l4-3z" fill="currentColor"/></svg>',
@@ -97,12 +141,18 @@
     chevronLeft: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>',
     chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
     loader: '<svg class="spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9" /></svg>',
+    speed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 17a8.5 8.5 0 1 1 15 0"/><path d="m12 13 4-4"/></svg>',
+    download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5"/><path d="M5 20h14"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>'
   };
 
   /* Capas: do episódio, senão da série, senão um ícone discreto */
+  const failedImgs = new Set();
   function coverHtml(primary, fallback, cls) {
-    const a = safeUrl(primary), b = safeUrl(fallback);
+    let a = safeUrl(primary), b = safeUrl(fallback);
+    if (failedImgs.has(a)) a = '';
+    if (failedImgs.has(b)) b = '';
     const src = a || b;
     const klass = cls || 'cover';
     if (!src) return `<div class="cover-ph ${klass === 'cover' ? '' : esc(klass)}" aria-hidden="true">${I.mic}</div>`;
@@ -112,6 +162,7 @@
   document.addEventListener('error', (e) => {
     const img = e.target;
     if (!(img instanceof HTMLImageElement) || !img.classList.contains('cover') && !img.classList.contains('sheet-cover')) return;
+    failedImgs.add(img.getAttribute('src'));
     const fb = img.getAttribute('data-fallback');
     if (fb) { img.removeAttribute('data-fallback'); img.src = fb; return; }
     const ph = document.createElement('div');
@@ -131,12 +182,17 @@
   let localProxy = null; // Promise<string|null>: prefixo do proxy próprio
   let preferredRoute = null;
 
-  /* Proxy próprio: server.js (api/proxy) ou proxy.php num alojamento com PHP */
+  /* Proxy próprio: server.js (api/proxy), proxy.php no mesmo alojamento, ou o do apensarem.net
+   * (a app no GitHub Pages usa este último; só aceita pedidos vindos dos endereços da app). */
+  const REMOTE_PROXY = window.__carlosifyRemoteProxy !== undefined ? window.__carlosifyRemoteProxy
+    : (/(^|\.)apensarem\.net$/.test(location.hostname) ? null : 'https://apensarem.net/carlosify/proxy.php');
   function hasLocalProxy() {
     if (!localProxy) {
       const ping = (u) => timedFetch(u, 2500).then(r => r.ok ? r.json() : null).then(j => !!(j && j.carlosify)).catch(() => false);
+      const remote = () => REMOTE_PROXY && location.protocol === 'https:'
+        ? ping(REMOTE_PROXY + '?ping=1').then(ok => ok ? REMOTE_PROXY + '?url=' : null) : null;
       localProxy = /^https?:$/.test(location.protocol)
-        ? ping('api/ping').then(ok => ok ? 'api/proxy?url=' : ping('proxy.php?ping=1').then(ok2 => ok2 ? 'proxy.php?url=' : null))
+        ? ping('api/ping').then(ok => ok ? 'api/proxy?url=' : ping('proxy.php?ping=1').then(ok2 => ok2 ? 'proxy.php?url=' : remote()))
         : Promise.resolve(null);
     }
     return localProxy;
@@ -242,7 +298,6 @@
   const ACCOUNT_KEY = 'carlosify:conta';
   const API_URL = window.__carlosifyApi
     || (/(^|\.)apensarem\.net$/.test(location.hostname) ? 'api.php' : 'https://apensarem.net/carlosify/api.php');
-  const LEGACY_SYNC_URL = /(^|\.)apensarem\.net$/.test(location.hostname) ? 'sync.php' : 'https://apensarem.net/carlosify/sync.php';
   // a posição de reprodução só segue de 5 em 5 min (e ao sair); as outras alterações seguem logo
   const [PUSH_DELAY, PUSH_MIN_GAP, PUSH_LAZY] = window.__carlosifySyncDelays || [3000, 20000, 5 * 60000];
 
@@ -313,7 +368,8 @@
         // só deixa ficar sem subscrições se o utilizador cancelou a última desde a última gravação
         const lastRemoval = Math.max(0, ...Object.values(state.removed.subs));
         const allowEmpty = Object.keys(state.subs).length === 0 && lastRemoval > (account.syncedAt || 0);
-        const r = await api({ acao: 'guardar', token: account.token, rev: account.rev || 0, dados: state, permitirVazio: allowEmpty }, { keepalive: opts.keepalive && JSON.stringify(state).length < 60000 });
+        const dados = C.compactState(state);
+        const r = await api({ acao: 'guardar', token: account.token, rev: account.rev || 0, dados, permitirVazio: allowEmpty }, { keepalive: opts.keepalive && JSON.stringify(dados).length < 60000 });
         if (r.status === 200) { account.rev = r.data.rev; account.syncedAt = sync.lastPush; saveAccount(); sync.lastAt = Date.now(); sync.error = ''; break; }
         if (r.status === 401) { sessionExpired(); break; }
         if (r.status === 409) { account.rev = r.data.rev; saveAccount(); applyMerged(r.data.dados); continue; }
@@ -352,20 +408,12 @@
         account.rev = r.data.rev; saveAccount();
         applyMerged(remote);
       }
-      if (!remote || !C.sameContent(C.mergeStates(remote, C.emptyState()), C.mergeStates(state, C.emptyState())) || sync.dirty) pushNow();
+      if (!remote || !C.sameContent(C.mergeStates(remote, C.emptyState()), C.mergeStates(C.compactState(state), C.emptyState())) || sync.dirty) pushNow();
       else { sync.lastAt = Date.now(); sync.error = ''; updateBackupStatus(); }
     } catch (e) {
       sync.error = 'Sem ligação ao servidor: as alterações ficam neste dispositivo e são enviadas mais tarde.';
       updateBackupStatus();
     }
-  }
-
-  /* Cópia antiga (código pessoal, sync.php) */
-  async function fetchLegacy(code) {
-    const res = await timedFetch(LEGACY_SYNC_URL + '?code=' + encodeURIComponent(code), 15000);
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    return C.normalizeState(await res.json());
   }
 
   async function login(user, pass, register) {
@@ -383,9 +431,6 @@
       if (d.status !== 200) { toast('Entraste, mas não foi possível ler os dados. Tenta de novo.'); account.rev = 0; saveAccount(); return; }
       // Os dados deste dispositivo eram de outra pessoa: começa só com os da conta
       if (prevUser && prevUser !== name) { userPause(); state = C.emptyState(); }
-      // Junta a cópia antiga com código pessoal, se existir
-      const legacy = state.prefs.syncCode;
-      if (legacy) { try { const old = await fetchLegacy(legacy); if (old) state = C.mergeStates(state, old); } catch (e) {} }
       account.rev = d.data.rev; saveAccount();
       const remote = d.data.dados ? C.normalizeState(d.data.dados) : null;
       const localCount = Object.keys(state.subs).length;
@@ -424,16 +469,7 @@
     });
   }
 
-  async function recoverLegacy(code) {
-    code = (code || '').trim();
-    if (code.length < 6) { toast('O código tem pelo menos 6 caracteres.'); return; }
-    let old;
-    try { old = await fetchLegacy(code); } catch (e) { toast('Sem ligação ao servidor. Tenta de novo.'); return; }
-    if (!old) { toast('Não há nenhuma cópia com esse código.'); return; }
-    mergeIn(old, 'cópia antiga');
-  }
-
-  /* Junta uma cópia (ficheiro ou código antigo) aos dados atuais, sem apagar nada */
+  /* Junta uma cópia (ficheiro) aos dados atuais, sem apagar nada */
   function mergeIn(data, label) {
     const before = Object.keys(state.subs).length;
     state = C.mergeStates(state, data);
@@ -446,7 +482,7 @@
   }
 
   function exportFile() {
-    const blob = new Blob([JSON.stringify(state)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(C.compactState(state))], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'carlosify-copia-' + new Date().toISOString().slice(0, 10) + '.json';
@@ -524,12 +560,6 @@
         <label class="btn" for="import-file">Importar</label>
         <input class="sr-only" id="import-file" type="file" accept="application/json,.json">
       </div>
-      <div class="setting-name">Recuperar uma cópia antiga (código pessoal)</div>
-      <form class="search" data-form="legacy">
-        <label class="sr-only" for="legacy-code">Código pessoal antigo</label>
-        <input class="field" id="legacy-code" name="code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Código pessoal" minlength="6" maxlength="64">
-        <button class="btn" type="submit">Recuperar</button>
-      </form>
     </section>`;
   }
 
@@ -563,12 +593,12 @@
   function renderNav() {
     const route = currentRoute();
     const pending = C.queue(state).length;
-    $('#nav').innerHTML = Object.keys(ROUTES).map(k => {
+    morph($('#nav'), Object.keys(ROUTES).map(k => {
       const r = ROUTES[k];
       const dot = k === 'por-ouvir' && pending ? `<span class="dot">${pending > 99 ? '99+' : pending}</span>` : '';
       const active = k === route || (route === 'serie' && k === 'subscricoes');
       return `<a href="#${k}" ${active ? 'aria-current="page"' : ''}>${r.icon}<span>${r.label}</span>${dot}</a>`;
-    }).join('');
+    }).join(''));
   }
 
   /* =========================================================
@@ -586,11 +616,11 @@
     renderNav();
     const route = currentRoute();
     const view = $('#view');
-    if (route === 'por-ouvir') view.innerHTML = viewQueue();
-    else if (route === 'ja-ouvidos') view.innerHTML = viewListened();
-    else if (route === 'descobrir') view.innerHTML = viewDiscover();
-    else if (route === 'serie') view.innerHTML = viewSeries();
-    else view.innerHTML = viewSubs();
+    const html = route === 'por-ouvir' ? viewQueue() : route === 'ja-ouvidos' ? viewListened()
+      : route === 'descobrir' ? viewDiscover() : route === 'serie' ? viewSeries() : viewSubs();
+    // ao mudar de secção, troca tudo; dentro da mesma secção, só o que mudou
+    const rkey = route === 'serie' ? 'serie-' + seriesUi.id : route;
+    if (view.dataset.route !== rkey) { view.innerHTML = html; view.dataset.route = rkey; } else morph(view, html);
     document.title = (route === 'serie' ? state.subs[seriesUi.id].title : ROUTES[route].label) + ' · Carlosify';
   }
 
@@ -609,6 +639,7 @@
     const prog = state.progress[ep.id];
     const meta = [];
     if (opts.showSeries) meta.push(`<span class="series">${esc(sub.title)}</span>`);
+    const dl = downloads.urls[ep.id] ? `<span class="dl-mark" title="Descarregado">${I.download}<span class="sr-only">Descarregado. </span></span> ` : '';
     meta.push(esc(fmtDate(ep.pubDate)));
     if (prog && ep.duration) meta.push(esc('faltam ' + fmtDuration(Math.max(60, ep.duration - prog))));
     else if (ep.duration) meta.push(esc(fmtDuration(ep.duration)));
@@ -626,7 +657,7 @@
         ${coverHtml(ep.image, sub.image)}
         <span class="ep-text">
           <span class="ep-title">${esc(ep.title)}</span>
-          <span class="ep-meta">${meta.join(' · ')}</span>
+          <span class="ep-meta">${dl}${meta.join(' · ')}</span>
           ${listenedInfo}${bar}
         </span>
       </button>
@@ -665,7 +696,7 @@
     if (viewMode === 'series') {
       return head + C.queueBySeries(state, order).map(g => {
         const s = g.sub;
-        return `<section class="group" aria-label="${esc(s.title)}">
+        return `<section class="group" data-key="g-${s.id}" aria-label="${esc(s.title)}">
           <div class="group-head">
             ${coverHtml(s.image, '', 'cover')}
             <div style="min-width:0"><div class="group-name">${esc(s.title)}</div><div class="group-sub">${plural(g.episodes.length, 'por ouvir', 'por ouvir')}</div></div>
@@ -765,7 +796,7 @@
     if (c) c.textContent = seriesCountText();
     renderNav();
     const el = document.getElementById('serie-list');
-    if (el) el.innerHTML = seriesListHtml(); else render();
+    if (el) morph(el, seriesListHtml()); else render();
   }
   document.addEventListener('input', (e) => {
     if (e.target && e.target.id === 'serie-q') { seriesUi.q = e.target.value; seriesUi.limit = 50; renderSeriesList(); }
@@ -777,9 +808,9 @@
     if (!subs.length) {
       return head + `<div class="empty">${I.library}<h2>Sem subscrições</h2><p>Quando subscreveres um podcast, ele aparece aqui.${loggedIn() ? '' : ' Se já tens conta, entra abaixo para recuperares as tuas subscrições.'}</p><a class="btn primary" href="#descobrir">Descobrir podcasts</a></div>` + accountHtml() + backupHtml() + settingsHtml();
     }
-    return head + accountHtml() + settingsHtml() + backupHtml() + `<div class="subs">${subs.map(s => {
+    return head + accountHtml() + settingsHtml() + downloadsHtml() + backupHtml() + `<div class="subs">${subs.map(s => {
       const n = C.pendingCount(state, s.id);
-      return `<article class="sub-card">
+      return `<article class="sub-card" data-key="c-${s.id}">
         <a class="sub-open" href="#serie-${s.id}" aria-label="Ver episódios de ${esc(s.title)}">
           ${coverHtml(s.image, '', 'cover')}
           <div style="min-width:0">
@@ -845,6 +876,11 @@
       case 'subscribe': subscribeResult(Number(el.dataset.index)); break;
       case 'more': listenedLimit += 100; render(); break;
       case 'toggle': togglePlay(); break;
+      case 'rate': cycleRate(); break;
+      case 'download': downloadEpisode(id || state.current); break;
+      case 'download-cancel': cancelDownload(id || state.current); break;
+      case 'download-delete': deleteDownload(id || state.current, true); break;
+      case 'downloads-clear': clearDownloads(); break;
       case 'back': seekBy(-15); break;
       case 'fwd': seekBy(30); break;
       case 'open-player': openSheet(); break;
@@ -880,7 +916,6 @@
     if (form.dataset.form === 'search') doSearch(form.q.value.trim());
     if (form.dataset.form === 'rss') subscribeRss(form.rss.value.trim());
     if (form.dataset.form === 'login') login(form.user.value, form.pass.value, !!(e.submitter && e.submitter.dataset.mode === 'registar'));
-    if (form.dataset.form === 'legacy') recoverLegacy(form.code.value);
     if (form.dataset.form === 'serie') { const i = form.querySelector('input'); if (i) i.blur(); }
   });
 
@@ -1059,7 +1094,8 @@
     player.loading = true;
     const pos = state.progress[id] || 0;
     player.pendingSeek = pos;
-    audio.src = ep.audio;
+    audio.src = audioSrc(ep);
+    applyRate();
     audio.load();
     player.wantPlay = !opts.paused;
     player.autoNext = !!opts.auto;
@@ -1147,7 +1183,7 @@
     }
     savePosition(); setPlaybackState('paused'); renderPlayer();
   });
-  audio.addEventListener('play', () => { setPlaybackState('playing'); renderPlayer(); });
+  audio.addEventListener('play', () => { if (audio.playbackRate !== currentRate()) applyRate(); setPlaybackState('playing'); renderPlayer(); });
   audio.addEventListener('timeupdate', () => {
     if (audio.currentTime > 0) player.lastTime = audio.currentTime;
     if (!audio.paused && audio.currentTime > 0) { clearTimeout(player.stallTimer); if (player.retries && audio.currentTime > player.retryFrom + 20) player.retries = 0; }
@@ -1162,6 +1198,8 @@
     if (scheduleRetry()) return;
     player.error = code === 4
       ? 'Não foi possível reproduzir este episódio: o ficheiro de áudio não está disponível ou o formato não é suportado.'
+      : navigator.onLine === false
+      ? 'Sem rede: só os episódios descarregados podem ser ouvidos.'
       : 'A reprodução falhou por um problema de rede. Verifica a ligação e tenta de novo.';
     renderPlayer();
     toast(player.error);
@@ -1187,7 +1225,8 @@
       player.userPaused = true;
       player.error = '';
       player.pendingSeek = from;
-      audio.src = ep.audio + (ep.audio.includes('?') ? '&' : '?') + 'tentativa=' + n;
+      audio.src = downloads.urls[id] || (ep.audio + (ep.audio.includes('?') ? '&' : '?') + 'tentativa=' + n);
+      applyRate();
       audio.load();
       audio.play().catch(onPlayReject);
     }, RETRY_DELAYS[n - 1]);
@@ -1242,10 +1281,10 @@
     const app = $('#app');
     app.classList.toggle('has-player', !!ep);
     const mini = $('#mini-slot');
-    if (!ep) { mini.innerHTML = ''; $('#sheet-slot').innerHTML = ''; return; }
+    if (!ep) { mini.innerHTML = ''; $('#sheet-slot').innerHTML = ''; player.sheetOpen = false; return; }
     const sub = state.subs[ep.subId] || {};
     const label = audio.paused ? 'Reproduzir' : 'Pausa';
-    mini.innerHTML = `<div class="mini" role="region" aria-label="Leitor">
+    morph(mini, `<div class="mini" role="region" aria-label="Leitor">
       <button class="mini-open" data-action="open-player" aria-label="Abrir leitor: ${esc(ep.title)}">
         ${coverHtml(ep.image, sub.image)}
         <span style="min-width:0;display:grid"><span class="mini-title">${esc(ep.title)}</span><span class="mini-sub${player.blocked ? ' warn' : ''}">${player.error ? 'Erro na reprodução' : player.blocked ? 'Toca em ▶ para começar' : esc(sub.title || '')}</span></span>
@@ -1253,7 +1292,7 @@
       <button class="icon-btn" data-action="back" aria-label="Recuar 15 segundos">${I.back15}</button>
       <button class="play-btn" data-action="toggle" aria-label="${label}">${playIcon()}</button>
       <div class="mini-progress"><span id="mini-bar"></span></div>
-    </div>`;
+    </div>`);
     if (player.sheetOpen) renderSheet();
     updateProgressUI();
   }
@@ -1268,7 +1307,8 @@
     const coverEl = img
       ? `<img class="sheet-cover" src="${esc(img)}" ${safeUrl(ep.image) && safeUrl(sub.image) && ep.image !== sub.image ? `data-fallback="${esc(sub.image)}"` : ''} alt="" referrerpolicy="no-referrer">`
       : `<div class="cover-ph big" aria-hidden="true">${I.mic}</div>`;
-    slot.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Leitor">
+    const fresh = !slot.firstElementChild;
+    morph(slot, `<div class="sheet" role="dialog" aria-modal="true" aria-label="Leitor">
       <div style="display:flex;justify-content:flex-start"><button class="icon-btn" data-action="close-player" aria-label="Fechar leitor">${I.chevron}</button></div>
       <div class="sheet-inner">
         ${coverEl}
@@ -1285,20 +1325,24 @@
           <button class="icon-btn" data-action="fwd" aria-label="Avançar 30 segundos">${I.fwd30}</button>
         </div>
         <div class="sheet-actions">
+          <button class="btn" data-action="rate" aria-label="Velocidade de reprodução: ${esc(fmtRate(currentRate()))}" title="Velocidade de reprodução">${I.speed}<span>${esc(fmtRate(currentRate()))}</span></button>
+          ${downloadButtonHtml(ep)}
           ${listened ? `<span class="tag">Já ouvido</span>` : `<button class="btn" data-action="player-mark">${I.check}<span>Marcar como ouvido</span></button>`}
         </div>
       </div>
-    </div>`;
-    const seek = $('#seek');
-    seek.addEventListener('input', () => {
-      const cur = $('#t-cur'); if (cur) cur.textContent = fmtClock(Number(seek.value));
-    });
-    seek.addEventListener('change', () => {
-      if (audio.src) { audio.currentTime = Number(seek.value); savePosition(); }
-      else state.progress[ep.id] = Number(seek.value);
-    });
+    </div>`);
     updateProgressUI();
+    if (fresh) { const b = slot.querySelector('[data-action="close-player"]'); if (b) b.focus({ preventScroll: true }); }
   }
+  /* Barra de posição do leitor completo (eventos delegados: o elemento mantém-se entre atualizações) */
+  document.addEventListener('input', (e) => {
+    if (e.target && e.target.id === 'seek') { const cur = $('#t-cur'); if (cur) cur.textContent = fmtClock(Number(e.target.value)); }
+  });
+  document.addEventListener('change', (e) => {
+    if (!e.target || e.target.id !== 'seek' || !state.current) return;
+    if (audio.src) { audio.currentTime = Number(e.target.value); savePosition(); }
+    else state.progress[state.current] = Number(e.target.value);
+  });
 
   function openSheet() { player.sheetOpen = true; renderSheet(); }
   function closeSheet() { player.sheetOpen = false; $('#sheet-slot').innerHTML = ''; }
@@ -1369,8 +1413,185 @@
     const ep = currentEp();
     if (!ep) { state.current = null; return; }
     player.pendingSeek = state.progress[ep.id] || 0;
-    audio.src = ep.audio;
+    audio.src = audioSrc(ep);
+    applyRate();
     updateMediaSession();
+  }
+
+  /* =========================================================
+   * Velocidade de reprodução (guardada nas preferências)
+   * ========================================================= */
+  const RATES = [0.75, 1, 1.25, 1.5, 1.75, 2];
+  function currentRate() { const r = Number(state.prefs.rate); return RATES.includes(r) ? r : 1; }
+  function fmtRate(r) { return String(r).replace('.', ',') + '×'; }
+  function applyRate() {
+    const r = currentRate();
+    try { audio.defaultPlaybackRate = r; audio.playbackRate = r; } catch (e) {}
+  }
+  function cycleRate() {
+    const r = RATES[(RATES.indexOf(currentRate()) + 1) % RATES.length];
+    state.prefs.rate = r; save(); applyRate(); renderPlayer(); updateProgressUI();
+    toast('Velocidade ' + fmtRate(r) + '.');
+  }
+
+  /* =========================================================
+   * Episódios descarregados (para ouvir sem rede)
+   * Ficam na Cache do navegador, só neste dispositivo. São apagados sozinhos quando o
+   * episódio fica ouvido, ou quando se cancela a subscrição.
+   * ========================================================= */
+  const DL_CACHE = 'carlosify-episodios';
+  const downloads = { urls: {}, sizes: {}, busy: {}, ctrl: {}, ready: false };
+  function canDownload() { return typeof caches !== 'undefined' && window.isSecureContext && /^https?:$/.test(location.protocol); }
+  function dlKey(ep) { return new URL('__descarregados/' + ep.subId + '/' + ep.id, location.href).href; }
+  function audioSrc(ep) { return downloads.urls[ep.id] || ep.audio; }
+  function fmtSize(b) { return b >= 1e9 ? (b / 1e9).toFixed(1).replace('.', ',') + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB'; }
+
+  async function initDownloads() {
+    if (!canDownload()) return;
+    try {
+      const c = await caches.open(DL_CACHE);
+      for (const req of await c.keys()) {
+        const [subId, id] = req.url.split('/__descarregados/')[1].split('/');
+        if (!state.subs[subId]) { await c.delete(req); continue; }
+        const res = await c.match(req);
+        if (!res) continue;
+        const blob = await res.blob();
+        downloads.urls[id] = URL.createObjectURL(blob);
+        downloads.sizes[id] = blob.size;
+      }
+    } catch (e) {}
+    downloads.ready = true;
+    cleanupDownloads();
+    // o episódio do leitor já está descarregado: usa o ficheiro guardado
+    const ep = currentEp();
+    if (ep && downloads.urls[ep.id] && audio.paused && audio.getAttribute('src') !== downloads.urls[ep.id]) {
+      player.pendingSeek = state.progress[ep.id] || audio.currentTime || 0;
+      audio.src = downloads.urls[ep.id]; applyRate();
+    }
+    render(); renderPlayer();
+  }
+
+  /* Tenta o pedido direto; se o servidor do podcast não deixar, usa o proxy próprio */
+  async function fetchAudio(url, signal) {
+    try {
+      const r = await fetch(url, { credentials: 'omit', signal });
+      if (r.ok && r.body) return r;
+    } catch (e) { if (signal.aborted) throw e; }
+    const own = await hasLocalProxy();
+    if (own) {
+      const r = await fetch(own + encodeURIComponent(url) + '&audio=1', { credentials: 'omit', signal });
+      if (r.ok && r.body) return r;
+    }
+    throw new Error('Este podcast não deixa descarregar os episódios.');
+  }
+
+  async function downloadEpisode(id) {
+    const ep = state.episodes[id];
+    if (!ep || !canDownload() || downloads.urls[id] || downloads.busy[id] != null) return;
+    const ctrl = new AbortController();
+    downloads.ctrl[id] = ctrl;
+    downloads.busy[id] = 0; refreshDownloadUi();
+    try {
+      const res = await fetchAudio(ep.audio, ctrl.signal);
+      const total = Number(res.headers.get('content-length')) || 0;
+      const type = res.headers.get('content-type') || 'audio/mpeg';
+      const [toCache, toCount] = res.body.tee();
+      const counting = (async () => {
+        const reader = toCount.getReader();
+        let got = 0, last = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          got += value.length;
+          if (total && Date.now() - last > 400) { last = Date.now(); downloads.busy[id] = Math.min(99, Math.floor(got / total * 100)); refreshDownloadUi(); }
+        }
+      })();
+      const c = await caches.open(DL_CACHE);
+      await Promise.all([c.put(dlKey(ep), new Response(toCache, { headers: { 'Content-Type': type } })), counting]);
+      const blob = await (await c.match(dlKey(ep))).blob();
+      if (!blob.size) throw new Error('O ficheiro veio vazio.');
+      downloads.urls[id] = URL.createObjectURL(blob);
+      downloads.sizes[id] = blob.size;
+      toast('Descarregado: ' + ep.title + ' (' + fmtSize(blob.size) + ').');
+    } catch (e) {
+      try { (await caches.open(DL_CACHE)).delete(dlKey(ep)); } catch (e2) {}
+      if (!ctrl.signal.aborted) {
+        toast(e && e.name === 'QuotaExceededError' ? 'Sem espaço no telemóvel para descarregar este episódio.'
+          : (e && /descarregar/.test(e.message) ? e.message : 'Não foi possível descarregar o episódio. Verifica a ligação.'));
+      }
+    } finally {
+      delete downloads.busy[id]; delete downloads.ctrl[id];
+      refreshDownloadUi();
+    }
+  }
+
+  function cancelDownload(id) {
+    const c = downloads.ctrl[id];
+    if (c) { c.abort(); toast('Download cancelado.'); }
+  }
+
+  async function deleteDownload(id, notify) {
+    const ep = state.episodes[id];
+    const url = downloads.urls[id];
+    if (!url) return;
+    // se está a tocar a partir do ficheiro guardado, passa para o endereço original na mesma posição
+    if (state.current === id && audio.getAttribute('src') === url && ep) {
+      const t = audio.currentTime || 0, playing = !audio.paused;
+      player.userPaused = true;
+      player.pendingSeek = t; audio.src = ep.audio; applyRate();
+      if (playing) { player.wantPlay = true; audio.play().catch(onPlayReject); }
+    }
+    delete downloads.urls[id]; delete downloads.sizes[id];
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    try {
+      const c = await caches.open(DL_CACHE);
+      for (const req of await c.keys()) if (req.url.endsWith('/' + id)) await c.delete(req);
+    } catch (e) {}
+    if (notify) toast('Episódio descarregado apagado.');
+    refreshDownloadUi();
+  }
+
+  async function clearDownloads() {
+    const ids = Object.keys(downloads.urls);
+    for (const id of ids) await deleteDownload(id, false);
+    toast(plural(ids.length, 'episódio descarregado apagado', 'episódios descarregados apagados') + '.');
+  }
+
+  /* Apaga os descarregados que já foram ouvidos (exceto o que está no leitor) */
+  function cleanupDownloads() {
+    if (!downloads.ready) return;
+    for (const id of Object.keys(downloads.urls)) {
+      if (!state.episodes[id] || (state.listened[id] && id !== state.current)) deleteDownload(id, false);
+    }
+  }
+
+  let dlUiTimer = null;
+  function refreshDownloadUi() {
+    if (dlUiTimer) return;
+    dlUiTimer = setTimeout(() => {
+      dlUiTimer = null;
+      if (!document.querySelector('#modal-slot .modal')) render();
+      if (player.sheetOpen) renderSheet();
+    }, 50);
+  }
+
+  function downloadButtonHtml(ep) {
+    if (!canDownload()) return '';
+    const busy = downloads.busy[ep.id];
+    if (busy != null) return `<button class="btn" data-action="download-cancel" data-id="${ep.id}" aria-label="Cancelar download">${I.loader}<span>${busy ? 'A descarregar ' + busy + '%' : 'A descarregar…'}</span></button>`;
+    if (downloads.urls[ep.id]) return `<button class="btn" data-action="download-delete" data-id="${ep.id}" aria-label="Apagar o episódio descarregado">${I.trash}<span>Descarregado · ${esc(fmtSize(downloads.sizes[ep.id] || 0))}</span></button>`;
+    return `<button class="btn" data-action="download" data-id="${ep.id}">${I.download}<span>Descarregar</span></button>`;
+  }
+
+  function downloadsHtml() {
+    if (!canDownload()) return '';
+    const ids = Object.keys(downloads.urls);
+    const total = ids.reduce((n, id) => n + (downloads.sizes[id] || 0), 0);
+    return `<section class="settings" aria-label="Episódios descarregados">
+      <div class="setting-name">Episódios descarregados</div>
+      <div class="setting-hint">${ids.length ? plural(ids.length, 'episódio', 'episódios') + ' · ' + esc(fmtSize(total)) + '. ' : 'Nenhum. '}Descarrega no leitor (botão «Descarregar») para ouvir sem rede. Os episódios ouvidos são apagados sozinhos.</div>
+      ${ids.length ? `<div class="controls"><button class="btn" data-action="downloads-clear">${I.trash}<span>Apagar todos</span></button></div>` : ''}
+    </section>`;
   }
 
   /* API mínima para os testes automáticos */
@@ -1395,6 +1616,11 @@
     }
   } catch (e) {}
   if (currentRoute() === 'serie') seriesUi.id = location.hash.slice(7);
+  /* Service worker: a app abre mesmo sem rede e fica instalável no ecrã principal */
+  if ('serviceWorker' in navigator && window.isSecureContext && /^https?:$/.test(location.protocol) && !window.__carlosifyNoSw) {
+    window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+  }
+  applyRate();
   setupMediaSession();
   restorePlayer();
   if (location.hash === '#tocar') handlePlayLink();
@@ -1403,6 +1629,7 @@
     renderPlayer();
     if (state.prefs.autoStart) startPlayback({ silent: true });
   }
+  initDownloads();
   /* Atualizar os podcasts ao abrir a app (e ao voltar a ela, se passaram 30 min) */
   const AUTO_REFRESH_GAP = 30 * 60 * 1000;
   function autoRefresh() {
